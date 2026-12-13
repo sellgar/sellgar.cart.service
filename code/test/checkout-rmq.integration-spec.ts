@@ -84,8 +84,7 @@ describe('Cart checkout RabbitMQ boundary', () => {
   let app: INestMicroservice | undefined;
   let client: ClientProxy | undefined;
 
-  const call = (cmd: string, input: object) =>
-    firstValueFrom(client!.send({ cmd }, input).pipe(timeout(5000)));
+  const call = (cmd: string, input: object) => firstValueFrom(client!.send({ cmd }, input).pipe(timeout(5000)));
 
   beforeAll(async () => {
     Logger.overrideLogger(['warn', 'error']);
@@ -103,6 +102,11 @@ describe('Cart checkout RabbitMQ boundary', () => {
       CartDatabaseOptions.create({ ...process.env, CART_DATABASE_SCHEMA: schema }),
     ).initialize();
     await db.runMigrations();
+    await db.query(
+      `INSERT INTO customer_account_snapshot(uuid,source_version,status)
+      VALUES($1,1,'active')`,
+      [scope.ownerUuid],
+    );
 
     const module = await Test.createTestingModule({
       controllers: [CartController],

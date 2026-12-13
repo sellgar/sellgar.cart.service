@@ -1,4 +1,6 @@
-import { Column, Entity, Index, PrimaryColumn } from 'typeorm';
+import { Column, Entity, Index, JoinColumn, ManyToOne, PrimaryColumn } from 'typeorm';
+
+import { CustomerAccountSnapshotModel } from '../../../../integration/identity/model/customer-account-snapshot.model';
 
 @Entity('carts')
 @Index('carts_cursor_idx', { synchronize: false })
@@ -25,4 +27,8 @@ export class CartModel {
 
   @Column({ name: 'closed_at', type: 'timestamptz', nullable: true })
   closedAt: Date | null;
+
+  @JoinColumn({ name: 'owner_uuid', foreignKeyConstraintName: 'carts_customer_account_fk' })
+  @ManyToOne(() => CustomerAccountSnapshotModel, { onDelete: 'RESTRICT' })
+  customer: CustomerAccountSnapshotModel;
 }

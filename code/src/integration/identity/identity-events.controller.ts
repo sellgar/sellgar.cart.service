@@ -16,7 +16,13 @@ export class IdentityEventsController {
     const channel = context.getChannelRef();
     const message = context.getMessage();
     try {
-      const event = await checked(OwnerClosedEvent, input);
+      const raw = input as Record<string, unknown> | null;
+      const payload = raw?.payload && typeof raw.payload === 'object' ? (raw.payload as Record<string, unknown>) : null;
+      const event = await checked(OwnerClosedEvent, {
+        ...raw,
+        ownerUuid: payload?.ownerUuid ?? raw?.ownerUuid,
+        reason: payload?.reason ?? raw?.reason,
+      });
       await this.carts.closeOwner({ ownerUuid: event.ownerUuid, idempotencyKey: event.eventUuid });
       channel.ack(message);
     } catch (error) {

@@ -11,6 +11,10 @@ import { RmqContext } from '@nestjs/microservices';
 import { DataSource } from 'typeorm';
 import { OutboxRepository } from '@sellgar/outbox';
 
+import { IdentityProjectionRepository } from '../src/integration/identity/identity-projection.repository';
+
+import { IdentityEventsController } from '../src/integration/identity/identity-events.controller';
+
 import { CART_OUTBOX_OPTIONS } from '../src/integration/outbox/cart-outbox.options';
 import { CartDatabaseOptions } from '../src/database/cart-database.options';
 import { CartCommandRepository } from '../src/api/v1/cart/repository/cart-command.repository';
@@ -89,9 +93,7 @@ describe('Cart PostgreSQL invariants', () => {
       version: 1,
       name: 'Кофе',
       status: 'active',
-      variants: [
-        { uuid: variantUuid, name: 'Арабика', status: 'active', images: [{ imageUuid, sortOrder: 0 }] },
-      ],
+      variants: [{ uuid: variantUuid, name: 'Арабика', status: 'active', images: [{ imageUuid, sortOrder: 0 }] }],
     };
     const record = (uuid: string, inventory: string) => ({
       uuid,
@@ -136,6 +138,14 @@ describe('Cart PostgreSQL invariants', () => {
       product,
       store,
     };
+  }
+
+  async function customer(uuid: string): Promise<void> {
+    await db.query(
+      `INSERT INTO customer_account_snapshot(uuid,source_version,status)
+      VALUES($1,1,'active') ON CONFLICT(uuid) DO NOTHING`,
+      [uuid],
+    );
   }
 
   beforeAll(async () => {
@@ -191,13 +201,18 @@ describe('Cart PostgreSQL invariants', () => {
     checkoutQueries = new CartCheckoutQueryService(db, repository, query, new CartSelectionFactory());
     admin = new CartAdminService(
       db,
-      new CartAdminQueryRepository(query, new CursorPagination('test-pagination-key-at-least-32-bytes')),
+      new CartAdminQueryRepository(
+        query,
+        new CursorPagination('test-pagination-key-at-least-32-bytes'),
+        new IdentityProjectionRepository(db),
+      ),
       carts,
     );
   });
 
   beforeEach(async () => {
     fixture = data();
+    await customer(fixture.ownerUuid);
     stock.assertStock.mockReset().mockResolvedValue(undefined);
     await projections.synchronize('shop', fixture.shop);
     await projections.synchronize('product', fixture.product);
@@ -211,9 +226,12 @@ describe('Cart PostgreSQL invariants', () => {
     }
   });
 
-  it('migrates exactly the 14 agreed tables and no owner discriminator', async () => {
+  it('migrates the cart tables plus the local identity projection without an owner discriminator', async () => {
     const tables = await db.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [schema]);
-    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(14);
+    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(16);
+    expect(tables).toContainEqual({ tablename: 'customer_account_snapshot' });
+    expect(tables).toContainEqual({ tablename: 'customer_profile_snapshot' });
+    expect(tables).not.toContainEqual({ tablename: 'identity_subject_snapshot' });
     const columns = await db.query(
       "SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name='carts'",
       [schema],
@@ -221,6 +239,14 @@ describe('Cart PostgreSQL invariants', () => {
     expect(columns.map((c: any) => c.column_name).sort()).toEqual(
       ['uuid', 'shop_uuid', 'owner_uuid', 'version', 'created_at', 'updated_at', 'closed_at'].sort(),
     );
+  });
+
+  it('does not create a cart until the customer projection is present', async () => {
+    const ownerUuid = randomUUID();
+    await expect(carts.get({ ...scope(), ownerUuid })).rejects.toThrow('Customer projection is not synchronized');
+    expect(await db.query('SELECT uuid FROM carts WHERE owner_uuid=$1', [ownerUuid])).toHaveLength(0);
+    await customer(ownerUuid);
+    expect((await carts.get({ ...scope(), ownerUuid })).uuid).toBeDefined();
   });
 
   it('rejects a partially populated price at the database boundary', async () => {
@@ -232,7 +258,9 @@ describe('Cart PostgreSQL invariants', () => {
   it('creates one cart on concurrent first access, isolated by owner and shop', async () => {
     const [a, b] = await Promise.all([view(), view()]);
     expect(a.uuid).toBe(b.uuid);
-    const other = await carts.get({ ...scope(), ownerUuid: randomUUID() });
+    const anotherOwner = randomUUID();
+    await customer(anotherOwner);
+    const other = await carts.get({ ...scope(), ownerUuid: anotherOwner });
     expect(other.uuid).not.toBe(a.uuid);
     const shop = randomUUID();
     await projections.synchronize('shop', { uuid: shop, version: 1, name: 'Север' });
@@ -470,9 +498,7 @@ describe('Cart PostgreSQL invariants', () => {
     expect(await projections.apply(incoming)).toBe('ignored');
     let cart = await view();
     expect(cart.items.find((item) => item.recordUuid === fixture.recordUuid)?.price?.value).toBe('125.50');
-    expect(cart.items.find((item) => item.recordUuid === fixture.secondRecordUuid)?.price?.value).toBe(
-      '300.00',
-    );
+    expect(cart.items.find((item) => item.recordUuid === fixture.secondRecordUuid)?.price?.value).toBe('300.00');
     expect(cart.itemsTotal).toBe('551.00');
     fixture.store.offers[0].records[1].currentPrice.uuid = randomUUID();
     await projections.synchronize('store_product', fixture.store);
@@ -546,9 +572,9 @@ describe('Cart PostgreSQL invariants', () => {
     expect((await view()).items[0].productName).toBe('Версия 3');
     expect((await view()).items[0].reasons).not.toContain('sync_pending');
     expect(await projections.apply(incoming)).toBe('ignored');
-    expect(
-      await projections.apply(event('product', { ...fixture.product, version: 2, name: 'Старая' })),
-    ).toBe('ignored');
+    expect(await projections.apply(event('product', { ...fixture.product, version: 2, name: 'Старая' }))).toBe(
+      'ignored',
+    );
     expect((await view()).items[0].productName).toBe('Версия 3');
   });
 
@@ -562,12 +588,7 @@ describe('Cart PostgreSQL invariants', () => {
       shopByUuid: jest.fn(async () => missing.shop),
       catalogProduct: jest.fn(async () => missing.product),
     };
-    const recovery = new ProjectionRecoveryService(
-      db,
-      gateway as unknown as SourceGateway,
-      projections,
-      config,
-    );
+    const recovery = new ProjectionRecoveryService(db, gateway as unknown as SourceGateway, projections, config);
     await recovery.recover();
     expect(gateway.storeProductByRecord).toHaveBeenCalledWith(missing.recordUuid);
     const [record] = await db.query('SELECT available FROM record_inventory_snapshot WHERE record_uuid=$1', [
@@ -621,9 +642,7 @@ describe('Cart PostgreSQL invariants', () => {
     });
     expect(await view()).toEqual(cart);
     expect(await db.query('SELECT count(*)::int n FROM outbox_event')).toEqual(before);
-    expect(
-      (await db.query('SELECT count(*)::int n FROM cart_checkouts WHERE cart_uuid=$1', [cart.uuid]))[0].n,
-    ).toBe(0);
+    expect((await db.query('SELECT count(*)::int n FROM cart_checkouts WHERE cart_uuid=$1', [cart.uuid]))[0].n).toBe(0);
     await add();
     expect((await view()).items.find((line) => line.recordUuid === item.recordUuid)?.quantity).toBe(3);
   });
@@ -635,17 +654,10 @@ describe('Cart PostgreSQL invariants', () => {
     const queries = new CartQueryRepository(config);
     const read = queries.view.bind(queries);
     jest.spyOn(queries, 'view').mockImplementation(async (manager, row) => {
-      await db.query('UPDATE accounting_record_snapshot SET price_value=200 WHERE uuid=$1', [
-        item.recordUuid,
-      ]);
+      await db.query('UPDATE accounting_record_snapshot SET price_value=200 WHERE uuid=$1', [item.recordUuid]);
       return read(manager, row);
     });
-    const reader = new CartCheckoutQueryService(
-      db,
-      new CartRepository(events),
-      queries,
-      new CartSelectionFactory(),
-    );
+    const reader = new CartCheckoutQueryService(db, new CartRepository(events), queries, new CartSelectionFactory());
     const result = await reader.preview({
       ...scope(),
       cartUuid: cart.uuid,
@@ -823,9 +835,9 @@ describe('Cart PostgreSQL invariants', () => {
     expect(result.status).toBe('cancelled');
     expect((await view()).items[0].checkoutUuid).toBeNull();
     await expect(checkouts.complete({ ...base, idempotencyKey: randomUUID() })).rejects.toThrow('terminal');
-    await expect(
-      checkouts.cancel({ ...base, ownerUuid: randomUUID(), idempotencyKey: randomUUID() }),
-    ).rejects.toThrow('not found');
+    await expect(checkouts.cancel({ ...base, ownerUuid: randomUUID(), idempotencyKey: randomUUID() })).rejects.toThrow(
+      'not found',
+    );
   });
 
   it('applies Order completion and its replay atomically to only the prepared rows', async () => {
@@ -864,9 +876,7 @@ describe('Cart PostgreSQL invariants', () => {
     await controller.complete(event, context);
     const finished = await view();
     expect(finished.items.map((item) => item.recordUuid)).toEqual([fixture.secondRecordUuid]);
-    const [receipt] = await db.query('SELECT result FROM command_request WHERE command_id=$1', [
-      event.eventUuid,
-    ]);
+    const [receipt] = await db.query('SELECT result FROM command_request WHERE command_id=$1', [event.eventUuid]);
     expect(receipt.result.status).toBe('completed');
     await controller.complete(event, context);
     await controller.complete({ ...event, eventUuid: randomUUID() }, context);
@@ -876,10 +886,7 @@ describe('Cart PostgreSQL invariants', () => {
 
     const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     try {
-      await controller.complete(
-        { ...event, payload: { ...event.payload, ownerUuid: randomUUID() } },
-        context,
-      );
+      await controller.complete({ ...event, payload: { ...event.payload, ownerUuid: randomUUID() } }, context);
       expect(channel.ack).toHaveBeenCalledTimes(3);
       expect(channel.nack).toHaveBeenCalledWith(context.getMessage(), false, false);
       expect((await view()).items[0].quantity).toBe(2);
@@ -908,7 +915,7 @@ describe('Cart PostgreSQL invariants', () => {
     await expect(carts.get({ ...scope(), ownerUuid: unused })).rejects.toThrow('closed');
   });
 
-  it('finishes an old closed guest checkout without touching an account cart', async () => {
+  it('finishes a closed owner checkout without touching another customer cart', async () => {
     await add();
     const cart = await view(),
       item = cart.items[0],
@@ -920,6 +927,7 @@ describe('Cart PostgreSQL invariants', () => {
     });
     await carts.closeOwner({ ownerUuid: fixture.ownerUuid, idempotencyKey: randomUUID() });
     const account = randomUUID();
+    await customer(account);
     await add(2, fixture.recordUuid, account);
     await checkouts.complete({ ...base, idempotencyKey: randomUUID() });
     expect((await carts.get({ ...scope(), ownerUuid: account })).items[0].quantity).toBe(2);
@@ -932,6 +940,7 @@ describe('Cart PostgreSQL invariants', () => {
     await projections.synchronize('shop', { uuid: otherShop, name: 'Юг', version: 1 });
     await carts.get({ ...scope(), shopUuid: otherShop });
     const otherOwner = randomUUID();
+    await customer(otherOwner);
     await add(2, fixture.recordUuid, otherOwner);
     const closed = await carts.get({ ...scope(), ownerUuid: otherOwner });
     await carts.closeOwner({ ownerUuid: otherOwner, idempotencyKey: randomUUID() });
@@ -959,12 +968,8 @@ describe('Cart PostgreSQL invariants', () => {
       shop: { uuid: fixture.shopUuid, name: 'Центр' },
     });
     expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'active' }))).items.length).toBe(0);
-    expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'closed' }))).items[0].uuid).toBe(
-      closed.uuid,
-    );
-    await expect(
-      admin.getAll(query({ ownerUuid: fixture.ownerUuid, nextToken: 'invalid' })),
-    ).rejects.toThrow();
+    expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'closed' }))).items[0].uuid).toBe(closed.uuid);
+    await expect(admin.getAll(query({ ownerUuid: fixture.ownerUuid, nextToken: 'invalid' }))).rejects.toThrow();
     const detail = await admin.getByUuid(closed.uuid);
     expect(detail.closedAt).not.toBeNull();
     expect(detail.items[0].productName).toBe('Кофе');
@@ -977,9 +982,7 @@ describe('Cart PostgreSQL invariants', () => {
     });
     await expect(admin.getByUuid(randomUUID())).rejects.toThrow('not found');
     expect(
-      await db.query(
-        'SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events',
-      ),
+      await db.query('SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events'),
     ).toEqual(before);
     expect(stock.assertStock).not.toHaveBeenCalled();
   });
@@ -1041,9 +1044,9 @@ describe('Cart PostgreSQL invariants', () => {
     await admin.remove(remove);
     expect((await view()).items).toHaveLength(0);
     const before = (await db.query('SELECT count(*)::int n FROM carts'))[0].n;
-    await expect(
-      admin.add({ ...input, idempotencyKey: randomUUID(), cartUuid: randomUUID() }),
-    ).rejects.toThrow('not found');
+    await expect(admin.add({ ...input, idempotencyKey: randomUUID(), cartUuid: randomUUID() })).rejects.toThrow(
+      'not found',
+    );
     expect((await db.query('SELECT count(*)::int n FROM carts'))[0].n).toBe(before);
     await carts.closeOwner({ idempotencyKey: randomUUID(), ownerUuid: fixture.ownerUuid });
     await expect(admin.add({ ...input, idempotencyKey: randomUUID() })).rejects.toThrow('closed');
@@ -1073,4 +1076,31 @@ describe('Cart PostgreSQL invariants', () => {
     expect(a.length).toBeGreaterThan(0);
     expect(a.some((e) => b.some((f) => f.uuid === e.uuid))).toBe(false);
   });
+  it.each(['legacy', 'outbox'])(
+    'closes an owner from %s events once and acknowledges repeat delivery',
+    async (shape) => {
+      const added = await add();
+      const header = {
+        eventUuid: randomUUID(),
+        eventType: 'identity.owner.closed.v1',
+        producer: 'identity_srv',
+        schemaVersion: 1,
+        occurredAt: new Date().toISOString(),
+      };
+      const fact = { ownerUuid: fixture.ownerUuid, reason: 'expired' };
+      const event = shape === 'outbox' ? { ...header, payload: fact } : { ...header, ...fact };
+      const channel = { ack: jest.fn(), nack: jest.fn() };
+      const context = new RmqContext([{}, channel, header.eventType]);
+      const consumer = new IdentityEventsController(carts);
+      await consumer.closeOwner(event, context);
+      const [closed] = await db.query('SELECT version,closed_at FROM carts WHERE uuid=$1', [added.cartUuid]);
+      await consumer.closeOwner(event, context);
+      expect(channel.ack).toHaveBeenCalledTimes(2);
+      expect(channel.nack).not.toHaveBeenCalled();
+      expect(closed.closed_at).not.toBeNull();
+      expect((await db.query('SELECT version FROM carts WHERE uuid=$1', [added.cartUuid]))[0].version).toBe(
+        closed.version,
+      );
+    },
+  );
 });

@@ -4,6 +4,8 @@ import { NestFactory } from '@nestjs/core';
 import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { connect } from 'amqplib';
 import { HealthService } from './health/health.service';
+import { IdentityProjectionRecoveryService } from './integration/identity/identity-projection-recovery.service';
+
 import { AppModule } from './app.module';
 import { RpcHttpExceptionFilter } from './common/rpc-http-exception.filter';
 
@@ -71,6 +73,7 @@ export async function createCartApplication(): Promise<INestApplication> {
   );
   await app.init();
   await app.startAllMicroservices();
+  app.get(IdentityProjectionRecoveryService).start();
   Logger.log('Cart service started', 'Bootstrap');
   return app;
 }

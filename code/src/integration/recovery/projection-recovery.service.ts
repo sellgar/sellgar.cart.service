@@ -99,12 +99,11 @@ export class ProjectionRecoveryService implements OnModuleInit, OnModuleDestroy 
       aggregate_uuid: string;
       payload: { recordUuid?: string };
     }[] = await this.source.query(`SELECT ie.aggregate_type,ie.aggregate_uuid,ie.payload
-      FROM sync_issue si JOIN inbox_event ie USING(event_uuid) WHERE si.resolved_at IS NULL ORDER BY si.created_at LIMIT 50`);
+      FROM sync_issue si JOIN inbox_event ie USING(event_uuid) WHERE si.resolved_at IS NULL AND ie.producer IN ('product_srv','shop_srv','store_srv') ORDER BY si.created_at LIMIT 50`);
     for (const issue of issues) {
       if (this.stopped) break;
       try {
-        const uuid =
-          issue.aggregate_type === 'record_inventory' ? issue.payload.recordUuid : issue.aggregate_uuid;
+        const uuid = issue.aggregate_type === 'record_inventory' ? issue.payload.recordUuid : issue.aggregate_uuid;
         if (!uuid) throw new Error('Inventory recovery has no record reference');
         await this.synchronize(issue.aggregate_type, uuid);
       } catch {

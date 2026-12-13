@@ -1,3 +1,6 @@
+import { CustomerProfileSnapshotModel } from '../../../../integration/identity/model/customer-profile-snapshot.model';
+import { CustomerAccountSnapshotModel } from '../../../../integration/identity/model/customer-account-snapshot.model';
+
 import { CartModel } from './carts.model';
 import { CartItemModel } from './cart-items.model';
 import { CartCheckoutModel } from './cart-checkouts.model';
@@ -14,6 +17,8 @@ import { OutboxEventModel } from './outbox-event.model';
 import { SyncIssueModel } from './sync-issue.model';
 
 export const CART_MODELS = [
+  CustomerProfileSnapshotModel,
+  CustomerAccountSnapshotModel,
   CartModel,
   CartItemModel,
   CartCheckoutModel,

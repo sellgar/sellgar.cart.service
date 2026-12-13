@@ -2,6 +2,8 @@ import { CursorPagination } from '@sellgar/pagination';
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 
+import { IdentityProjectionRepository } from '../../../../integration/identity/identity-projection.repository';
+
 import { CartModel } from '../model/carts.model';
 import { GetAllCartsDto } from '../controller/dto/get-all-carts.dto';
 import { CartAdminMetadata } from '../entity/cart-admin-metadata.entity';
@@ -16,6 +18,7 @@ export class CartAdminQueryRepository {
   constructor(
     private readonly queries: CartQueryRepository,
     private readonly pagination: CursorPagination,
+    private readonly identities: IdentityProjectionRepository,
   ) {}
 
   async getAll(manager: EntityManager, query: GetAllCartsDto): Promise<CartAdminPage> {
@@ -41,11 +44,16 @@ export class CartAdminQueryRepository {
       FROM carts c LEFT JOIN shop_snapshot sh ON sh.uuid=c.shop_uuid WHERE c.uuid = ANY($1::uuid[])`,
             [page.items.map((cart) => cart.uuid)],
           );
+    const owners = await this.identities.owners(
+      manager,
+      page.items.map((cart) => cart.ownerUuid),
+    );
     const byUuid = new Map(summaries.map((row) => [row.uuid, row]));
     return {
       items: page.items.map((cart) => ({
         uuid: cart.uuid,
         ownerUuid: cart.ownerUuid,
+        owner: owners.get(cart.ownerUuid) ?? this.identities.unknown(),
         version: cart.version,
         shop: { uuid: cart.shopUuid, name: byUuid.get(cart.uuid)?.shop_name ?? null },
         itemsCount: byUuid.get(cart.uuid)?.items_count ?? 0,
@@ -70,7 +78,12 @@ export class CartAdminQueryRepository {
         canRemove: false,
       }));
     }
-    return { ...view, ...this.metadata(cart) };
+    const owners = await this.identities.owners(manager, [cart.owner_uuid]);
+    return {
+      ...view,
+      ...this.metadata(cart),
+      owner: owners.get(cart.owner_uuid) ?? this.identities.unknown(),
+    };
   }
 
   async scope(manager: EntityManager, uuid: string): Promise<CartScopeDto> {

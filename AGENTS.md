@@ -39,3 +39,15 @@ Cart owns carts, quantities and its participation in Order checkout. Current che
 - CI/CD и конфигурация описаны в разделе «CI и доставка» README. Python/smoke wrappers удалены; команды Helm/kubectl видны в общих workflows.
 
 - Самостоятельные списки используют @sellgar/pagination: limit/nextToken, ответ items/meta, без totalRows и COUNT всей выборки. HMAC-ключ приходит только из Secret. Подробности — README. Вложенные коллекции и снимки не пагинировать.
+
+
+## Реляционная проекция Identity
+
+- Локальные модели: `customer_account_snapshot` и `customer_profile_snapshot`. Исходные UUID сохраняются; профиль ссылается на аккаунт через UNIQUE FK. Поля минимальны: статус аккаунта и ФИО профиля, без auth-данных.
+- `carts.owner_uuid` — обязательный FK на customer_account_snapshot. Новые гости не поддерживаются; отсутствие локального аккаунта при создании даёт 503 до записи. Сессионная авторизация остаётся в Identity.
+- `integration/identity` применяет существующий inbox/version/gap/recovery по образцу Store/Product. Одна транзакция обновляет аккаунт, профиль и inbox. Снимки: identity.subject.getSnapshot/getSnapshots; события schemaVersion=3. Consumer подключается до bootstrap.
+- Миграция RelationalIdentityProjections1797190000000 удаляет прежнюю JSON identity_subject_snapshot. Старые гостевые business records нужно удалить с зависимостями отдельной проверенной операцией до FK; миграция ничего не удаляет автоматически. Настоящий UUID профиля восстанавливает bootstrap, без генерации фиктивного профиля.
+- Admin reads собирают owner только из локальной БД. Gateway не делает запросов в Identity за обогащением.
+- Контракт и проверки: backend/service/sellgar.identity.service/docs/account-realms.md в workspace.
+
+- Проекция аккаунта не содержит email/phone/login; эти идентификаторы входа остаются в Identity. RemoveIdentityLoginData1797200000000 удаляет их из локальной draft-схемы и inbox; v2 очищается при чтении, v1 хранит только ссылку для recovery. Контакты оформления принадлежат самому заказу.

@@ -34,6 +34,11 @@ export class CartRepository {
     if (existing) return existing;
     if (!create) throw new NotFoundException('Cart not found');
 
+    const [customer] = await manager.query('SELECT uuid FROM customer_account_snapshot WHERE uuid=$1', [
+      scope.ownerUuid,
+    ]);
+    if (!customer) throw new ServiceUnavailableException('Customer projection is not synchronized');
+
     const [shop] = await manager.query('SELECT uuid FROM shop_snapshot WHERE uuid=$1', [scope.shopUuid]);
     if (!shop) throw new ServiceUnavailableException('Shop projection is not synchronized');
     // A transaction-scoped lock protects the previously absent owner/shop pair.
@@ -54,12 +59,7 @@ export class CartRepository {
     return cart;
   }
 
-  async byUuid(
-    manager: EntityManager,
-    scope: CartScopeDto,
-    uuid: string,
-    allowClosed: boolean,
-  ): Promise<CartRow> {
+  async byUuid(manager: EntityManager, scope: CartScopeDto, uuid: string, allowClosed: boolean): Promise<CartRow> {
     const [cart]: CartRow[] = await manager.query(
       'SELECT * FROM carts WHERE uuid=$1 AND owner_uuid=$2 AND shop_uuid=$3 FOR UPDATE',
       [uuid, scope.ownerUuid, scope.shopUuid],
@@ -74,9 +74,7 @@ export class CartRepository {
 
   async advance(manager: EntityManager, cart: CartRow): Promise<CartRow> {
     const [next] = rows<CartRow>(
-      await manager.query('UPDATE carts SET version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *', [
-        cart.uuid,
-      ]),
+      await manager.query('UPDATE carts SET version=version+1,updated_at=now() WHERE uuid=$1 RETURNING *', [cart.uuid]),
     );
     return next;
   }
@@ -85,8 +83,7 @@ export class CartRepository {
     row: { version: string; checkout_uuid: string | null } | undefined,
     expectedItemVersion: string,
   ): void {
-    if (!row || row.version !== expectedItemVersion)
-      throw new ConflictException('Cart item version conflict');
+    if (!row || row.version !== expectedItemVersion) throw new ConflictException('Cart item version conflict');
     if (row.checkout_uuid) throw new ConflictException('Cart item is being checked out');
   }
 }

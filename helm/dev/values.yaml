@@ -4,6 +4,7 @@ environmentFile:
     PORT=8080
     NODE_ENV=production
     AMQP_CART_SRV_COMMAND_QUEUE=cart_srv.command.queue
+    AMQP_IDENTITY_SRV_COMMAND_QUEUE=identity_srv_command_queue
     AMQP_CART_SRV_EVENT_QUEUE=cart_srv.event.queue
     AMQP_EVENTS_EXCHANGE=event.exchange
     AMQP_HOSTNAME=rabbitmq

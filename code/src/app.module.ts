@@ -5,6 +5,13 @@ import { ClientsModule, Transport } from '@nestjs/microservices';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { OutboxModule } from '@sellgar/outbox';
 
+import { IdentityProjectionRepository } from './integration/identity/identity-projection.repository';
+import { IdentityProjectionController } from './integration/identity/identity-projection.controller';
+import {
+  IdentityProjectionRecoveryService,
+  IDENTITY_PROJECTION_SOURCE,
+} from './integration/identity/identity-projection-recovery.service';
+
 import { HealthModule } from './health/health.module';
 import { IdentityEventsController } from './integration/identity/identity-events.controller';
 import { CartController } from './api/v1/cart/controller/cart.controller';
@@ -26,14 +33,10 @@ import { CART_OUTBOX_OPTIONS } from './integration/outbox/cart-outbox.options';
 import { ProjectionController } from './integration/projection/projection.controller';
 import { ProjectionService } from './integration/projection/projection.service';
 import { ProjectionRecoveryService } from './integration/recovery/projection-recovery.service';
-import {
-  SOURCE_PRODUCT,
-  SOURCE_SHOP,
-  SOURCE_STORE,
-  SourceGateway,
-} from './integration/recovery/source.gateway';
+import { SOURCE_PRODUCT, SOURCE_SHOP, SOURCE_STORE, SourceGateway } from './integration/recovery/source.gateway';
 
 const clients = [
+  { name: IDENTITY_PROJECTION_SOURCE, queue: 'AMQP_IDENTITY_SRV_COMMAND_QUEUE' },
   { name: SOURCE_STORE, queue: 'AMQP_STORE_SRV_COMMAND_QUEUE' },
   { name: SOURCE_PRODUCT, queue: 'PRODUCT_COMMAND_QUEUE' },
   { name: SOURCE_SHOP, queue: 'AMQP_SHOP_SRV_COMMAND_QUEUE' },
@@ -87,6 +90,7 @@ const clients = [
     OutboxModule.forRoot(CART_OUTBOX_OPTIONS),
   ],
   controllers: [
+    IdentityProjectionController,
     CartController,
     CartAdminController,
     ProjectionController,
@@ -94,6 +98,8 @@ const clients = [
     IdentityEventsController,
   ],
   providers: [
+    IdentityProjectionRepository,
+    IdentityProjectionRecoveryService,
     CartAdminQueryRepository,
     CartAdminService,
     CartCommandRepository,
