@@ -55,7 +55,7 @@ export function cartItemView(row: CartLineRow, shopUuid: string, currency: strin
     variantName: row.variant_name,
     article: row.article,
     clarifications: row.clarifications ?? [],
-    imageUuid: row.image_uuid,
+    image: row.image_uuid ? { uuid: row.image_uuid, fileName: row.image_file_name } : null,
     quantity: row.quantity,
     version: row.version,
     checkoutUuid: row.checkout_uuid,

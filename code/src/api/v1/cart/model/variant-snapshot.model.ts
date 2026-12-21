@@ -13,7 +13,4 @@ export class VariantSnapshotModel {
 
   @Column({ name: 'status', type: 'text' })
   status: string;
-
-  @Column({ name: 'image_uuid', type: 'uuid', nullable: true })
-  imageUuid: string | null;
 }

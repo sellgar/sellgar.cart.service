@@ -8,6 +8,7 @@ export interface CartSelectionItemEntity {
   article: string | null;
   clarifications: string[];
   imageUuid: string | null;
+  imagePath: string | null;
   quantity: number;
   expectedItemVersion: string;
   unitPrice: { uuid: string; value: string; currencyCode: string };

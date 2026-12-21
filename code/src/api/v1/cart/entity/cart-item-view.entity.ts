@@ -1,3 +1,4 @@
+import { CartImageEntity } from './cart-image.entity';
 import { Unavailability } from './unavailability.entity';
 
 export interface CartItemView {
@@ -9,7 +10,7 @@ export interface CartItemView {
   variantName: string | null;
   article: string | null;
   clarifications: string[];
-  imageUuid: string | null;
+  image: CartImageEntity | null;
   quantity: number;
   version: string;
   checkoutUuid: string | null;

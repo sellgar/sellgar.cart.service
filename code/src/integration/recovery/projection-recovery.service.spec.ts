@@ -52,3 +52,27 @@ describe('Projection bootstrap cursor traversal', () => {
     await expect(service.bootstrap()).rejects.toThrow('Invalid cursor page');
   });
 });
+
+describe('Projection bootstrap lifecycle', () => {
+  it('waits for explicit start after consumer binding and starts only one recovery loop', async () => {
+    const recovery = new ProjectionRecoveryService(
+      {} as DataSource,
+      {} as SourceGateway,
+      {} as ProjectionService,
+      new ConfigService({ CART_BOOTSTRAP_ON_START: 'true' }),
+    );
+    const bootstrap = jest.spyOn(recovery, 'bootstrap').mockResolvedValue({ products: 0 });
+    const recover = jest.spyOn(recovery, 'recover').mockResolvedValue(undefined);
+    expect(bootstrap).not.toHaveBeenCalled();
+    expect(recover).not.toHaveBeenCalled();
+    try {
+      recovery.start();
+      recovery.start();
+      await Promise.resolve();
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally {
+      await recovery.onModuleDestroy();
+    }
+  });
+});

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { ClientProxy } from '@nestjs/microservices';
 import { firstValueFrom, timeout } from 'rxjs';
 
+export const SOURCE_FILE = 'SOURCE_FILE';
 export const SOURCE_STORE = 'SOURCE_STORE';
 export const SOURCE_PRODUCT = 'SOURCE_PRODUCT';
 export const SOURCE_SHOP = 'SOURCE_SHOP';
@@ -14,7 +15,12 @@ export class SourceGateway {
     @Inject(SOURCE_PRODUCT) private readonly product: ClientProxy,
     @Inject(SOURCE_SHOP) private readonly shop: ClientProxy,
     private readonly config: ConfigService,
+    @Inject(SOURCE_FILE) private readonly file: ClientProxy,
   ) {}
+
+  fileSnapshot(uuid: string): Promise<any> {
+    return this.request(this.file, 'file.getSnapshot', { uuid });
+  }
 
   storeProductSnapshot(uuid: string): Promise<any> {
     return this.request(this.store, 'store.product.getSnapshot', { uuid });

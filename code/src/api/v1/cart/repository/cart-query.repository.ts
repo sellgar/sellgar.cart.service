@@ -56,7 +56,7 @@ export class CartQueryRepository {
       COALESCE(ci.quantity,1) AS quantity, COALESCE(ci.version,0)::text AS version, ci.checkout_uuid,
       ar.uuid IS NOT NULL AS record_exists, ar.article, ar.clarifications,
       o.uuid AS offer_uuid, sp.uuid AS store_product_uuid, sp.product_uuid, o.variant_uuid,
-      p.name AS product_name, v.name AS variant_name, v.image_uuid,
+      p.name AS product_name, v.name AS variant_name, image.uuid AS image_uuid, image.file_name AS image_file_name,
       p.status AS product_status, v.status AS variant_status, sp.status AS store_product_status,
       o.status AS offer_status, sp.showing AS product_showing, o.showing AS offer_showing,
       ar.price_uuid, ar.price_value::text, ar.currency_code, inv.available,
@@ -73,6 +73,9 @@ export class CartQueryRepository {
       LEFT JOIN shop_snapshot sh ON sh.uuid=sp.shop_uuid
       LEFT JOIN product_snapshot p ON p.uuid=sp.product_uuid
       LEFT JOIN variant_snapshot v ON v.uuid=o.variant_uuid AND v.product_uuid=sp.product_uuid
+      LEFT JOIN LATERAL (SELECT image.uuid,image.file_name FROM variant_image_snapshot vi
+        JOIN image_snapshot image ON image.uuid=vi.image_uuid AND image.status='ready'
+        WHERE vi.variant_uuid=v.uuid ORDER BY vi.sort_order,vi.image_uuid LIMIT 1) image ON true
       LEFT JOIN record_inventory_snapshot inv ON inv.record_uuid=target.record_uuid
       ORDER BY target.record_uuid`,
       [records, cart.uuid],

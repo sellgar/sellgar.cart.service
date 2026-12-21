@@ -59,17 +59,26 @@ describe('Cart PostgreSQL invariants', () => {
   const view = () => carts.get(scope());
   const event = (kind: string, payload: any, version = payload.version) => ({
     eventUuid: randomUUID(),
-    producer: kind === 'product' ? 'product_srv' : kind === 'shop' ? 'shop_srv' : 'store_srv',
-    schemaVersion: kind === 'record_inventory' ? 2 : 3,
+    producer:
+      kind === 'file'
+        ? 'file_srv'
+        : kind === 'product'
+          ? 'product_srv'
+          : kind === 'shop'
+            ? 'shop_srv'
+            : 'store_srv',
+    schemaVersion: kind === 'file' ? 1 : kind === 'record_inventory' ? 2 : 3,
     aggregateType: kind,
     aggregateUuid: payload.uuid,
     aggregateVersion: version,
     eventType:
-      kind === 'store_product'
-        ? 'store.product.updated'
-        : kind === 'record_inventory'
-          ? 'store.inventory.updated'
-          : `${kind}.updated`,
+      kind === 'file'
+        ? 'file.updated.v1'
+        : kind === 'store_product'
+          ? 'store.product.updated'
+          : kind === 'record_inventory'
+            ? 'store.inventory.updated'
+            : `${kind}.updated`,
     occurredAt: new Date().toISOString(),
     payload,
   });
@@ -93,7 +102,9 @@ describe('Cart PostgreSQL invariants', () => {
       version: 1,
       name: 'Кофе',
       status: 'active',
-      variants: [{ uuid: variantUuid, name: 'Арабика', status: 'active', images: [{ imageUuid, sortOrder: 0 }] }],
+      variants: [
+        { uuid: variantUuid, name: 'Арабика', status: 'active', images: [{ imageUuid, sortOrder: 0 }] },
+      ],
     };
     const record = (uuid: string, inventory: string) => ({
       uuid,
@@ -175,6 +186,13 @@ describe('Cart PostgreSQL invariants', () => {
         storeProductByRecord: async () => fixture.store,
         shopByUuid: async () => fixture.shop,
         catalogProduct: async () => fixture.product,
+        fileSnapshot: async (uuid: string) => ({
+          uuid,
+          version: 1,
+          name: 'coffee.webp',
+          mime: 'image/webp',
+          status: 'ready',
+        }),
       } as unknown as SourceGateway,
       projections,
       config,
@@ -215,6 +233,13 @@ describe('Cart PostgreSQL invariants', () => {
     await customer(fixture.ownerUuid);
     stock.assertStock.mockReset().mockResolvedValue(undefined);
     await projections.synchronize('shop', fixture.shop);
+    await projections.synchronize('file', {
+      uuid: fixture.imageUuid,
+      version: 1,
+      name: 'coffee.webp',
+      mime: 'image/webp',
+      status: 'ready',
+    });
     await projections.synchronize('product', fixture.product);
     await projections.synchronize('store_product', fixture.store);
   });
@@ -228,7 +253,9 @@ describe('Cart PostgreSQL invariants', () => {
 
   it('migrates the cart tables plus the local identity projection without an owner discriminator', async () => {
     const tables = await db.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [schema]);
-    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(16);
+    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(18);
+    expect(tables).toContainEqual({ tablename: 'image_snapshot' });
+    expect(tables).toContainEqual({ tablename: 'variant_image_snapshot' });
     expect(tables).toContainEqual({ tablename: 'customer_account_snapshot' });
     expect(tables).toContainEqual({ tablename: 'customer_profile_snapshot' });
     expect(tables).not.toContainEqual({ tablename: 'identity_subject_snapshot' });
@@ -241,9 +268,141 @@ describe('Cart PostgreSQL invariants', () => {
     );
   });
 
+  it('preserves the complete ordered relation with foreign keys on both sides', async () => {
+    await add();
+    const another = randomUUID();
+    await projections.synchronize('file', {
+      uuid: another,
+      version: 1,
+      name: 'second.webp',
+      mime: 'image/webp',
+      status: 'ready',
+    });
+    const product = structuredClone(fixture.product);
+    product.version = 2;
+    product.variants[0].images = [
+      { imageUuid: fixture.imageUuid, sortOrder: 10 },
+      { imageUuid: another, sortOrder: 1 },
+    ];
+    await projections.apply(event('product', product));
+    const links = () =>
+      db.query(
+        'SELECT image_uuid,sort_order FROM variant_image_snapshot WHERE variant_uuid=$1 ORDER BY sort_order,image_uuid',
+        [fixture.variantUuid],
+      );
+    expect(await links()).toEqual([
+      { image_uuid: another, sort_order: 1 },
+      { image_uuid: fixture.imageUuid, sort_order: 10 },
+    ]);
+    expect((await view()).items[0].image).toEqual({ uuid: another, fileName: 'second.webp' });
+    await expect(db.query('DELETE FROM image_snapshot WHERE uuid=$1', [another])).rejects.toThrow(
+      'foreign key',
+    );
+    await expect(
+      db.query('INSERT INTO variant_image_snapshot(variant_uuid,image_uuid,sort_order) VALUES($1,$2,0)', [
+        randomUUID(),
+        another,
+      ]),
+    ).rejects.toThrow('foreign key');
+
+    product.version = 3;
+    product.variants[0].images = [{ imageUuid: fixture.imageUuid, sortOrder: 0 }];
+    await projections.apply(event('product', product));
+    expect(await links()).toEqual([{ image_uuid: fixture.imageUuid, sort_order: 0 }]);
+    expect((await view()).items[0].image?.uuid).toBe(fixture.imageUuid);
+    expect(await db.query('SELECT uuid FROM image_snapshot WHERE uuid=$1', [another])).toHaveLength(1);
+  });
+
+  it('updates Image from File independently of Product, deduplicates and recovers source gaps', async () => {
+    await add();
+    const file = {
+      uuid: fixture.imageUuid,
+      version: 2,
+      name: 'renamed.webp',
+      mime: 'image/webp',
+      status: 'ready',
+    };
+    const update = event('file', file);
+    expect(await projections.apply(update)).toBe('processed');
+    expect((await view()).items[0].image?.fileName).toBe('renamed.webp');
+    expect(await projections.apply(update)).toBe('ignored');
+    expect(await projections.apply(event('file', { ...file, version: 1, name: 'stale.webp' }))).toBe(
+      'ignored',
+    );
+    expect(
+      (await db.query('SELECT source_version FROM product_snapshot WHERE uuid=$1', [fixture.productUuid]))[0]
+        .source_version,
+    ).toBe(1);
+    const [notice] = await db.query(
+      "SELECT payload FROM outbox_event WHERE aggregate_type='cart_projection_file' AND aggregate_uuid=$1",
+      [file.uuid],
+    );
+    expect(notice.payload.targets).toEqual([
+      { cartUuid: (await view()).uuid, ownerUuid: fixture.ownerUuid, shopUuid: fixture.shopUuid },
+    ]);
+
+    const deleted = { ...file, version: 4, status: 'deleted' };
+    expect(await projections.apply(event('file', deleted))).toBe('parked');
+    await projections.synchronize('file', deleted);
+    expect((await view()).items[0].image).toBeNull();
+    expect(
+      (
+        await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
+          fixture.variantUuid,
+        ])
+      )[0].image_uuid,
+    ).toBe(file.uuid);
+    expect(await projections.apply(event('file', { ...file, version: 3 }))).toBe('ignored');
+  });
+
+  it('parks a missing Image dependency and restores relations from independent owners', async () => {
+    const unknown = randomUUID();
+    const product = structuredClone(fixture.product);
+    product.version = 2;
+    product.variants[0].images = [{ imageUuid: unknown, sortOrder: 0 }];
+    expect(await projections.apply(event('product', product))).toBe('parked');
+    await expect(projections.synchronize('product', product)).rejects.toThrow('dependencies');
+    const prior = fixture.product;
+    fixture.product = product;
+    await recovery.recover();
+    fixture.product = prior;
+    expect(
+      (
+        await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
+          fixture.variantUuid,
+        ])
+      )[0].image_uuid,
+    ).toBe(unknown);
+    expect(
+      (await db.query('SELECT file_name FROM image_snapshot WHERE uuid=$1', [unknown]))[0].file_name,
+    ).toBe('coffee.webp');
+  });
+
+  it('restores migrated image metadata and full relations at the same product version', async () => {
+    const second = randomUUID();
+    const product = structuredClone(fixture.product);
+    product.variants[0].images.push({ imageUuid: second, sortOrder: 1 });
+    fixture.product = product;
+    await db.query(
+      "UPDATE image_snapshot SET file_name=NULL,status='sync_pending',source_version=0 WHERE uuid=$1",
+      [fixture.imageUuid],
+    );
+    await recovery.synchronize('product', fixture.productUuid);
+    expect(
+      await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
+        fixture.variantUuid,
+      ]),
+    ).toHaveLength(2);
+    const [before] = await db.query('SELECT count(*)::int count FROM outbox_event');
+    await recovery.synchronize('product', fixture.productUuid);
+    expect(await db.query('SELECT count(*)::int count FROM outbox_event')).toEqual([before]);
+  });
+
   it('does not create a cart until the customer projection is present', async () => {
     const ownerUuid = randomUUID();
-    await expect(carts.get({ ...scope(), ownerUuid })).rejects.toThrow('Customer projection is not synchronized');
+    await expect(carts.get({ ...scope(), ownerUuid })).rejects.toThrow(
+      'Customer projection is not synchronized',
+    );
     expect(await db.query('SELECT uuid FROM carts WHERE owner_uuid=$1', [ownerUuid])).toHaveLength(0);
     await customer(ownerUuid);
     expect((await carts.get({ ...scope(), ownerUuid })).uuid).toBeDefined();
@@ -277,11 +436,12 @@ describe('Cart PostgreSQL invariants', () => {
       variantName: 'Арабика',
       article: `SKU-${fixture.recordUuid}`,
       clarifications: ['250 г'],
-      imageUuid: fixture.imageUuid,
+      image: { uuid: fixture.imageUuid, fileName: 'coffee.webp' },
       available: 8,
       quantity: 2,
       canCheckout: true,
     });
+    expect(result.items[0]).not.toHaveProperty('imageUuid');
     expect(stock.assertStock).toHaveBeenCalledTimes(1);
     await view();
     expect(stock.assertStock).toHaveBeenCalledTimes(1);
@@ -309,6 +469,13 @@ describe('Cart PostgreSQL invariants', () => {
   it('rejects a foreign-shop record without modifying the cart', async () => {
     const second = data();
     await projections.synchronize('shop', second.shop);
+    await projections.synchronize('file', {
+      uuid: second.imageUuid,
+      version: 1,
+      name: 'other.webp',
+      mime: 'image/webp',
+      status: 'ready',
+    });
     await projections.synchronize('product', second.product);
     await projections.synchronize('store_product', second.store);
     await expect(add(1, second.recordUuid)).rejects.toThrow();
@@ -448,7 +615,7 @@ describe('Cart PostgreSQL invariants', () => {
     await projections.apply(event('product', fixture.product));
     const after = await view();
     expect(after.version).toBe(before.version);
-    expect(after.items[0]).toMatchObject({ productName: 'Новое имя', imageUuid: null, canCheckout: true });
+    expect(after.items[0]).toMatchObject({ productName: 'Новое имя', image: null, canCheckout: true });
     fixture.product.version = 3;
     fixture.product.variants[0].status = 'archived';
     await projections.apply(event('product', fixture.product));
@@ -498,7 +665,9 @@ describe('Cart PostgreSQL invariants', () => {
     expect(await projections.apply(incoming)).toBe('ignored');
     let cart = await view();
     expect(cart.items.find((item) => item.recordUuid === fixture.recordUuid)?.price?.value).toBe('125.50');
-    expect(cart.items.find((item) => item.recordUuid === fixture.secondRecordUuid)?.price?.value).toBe('300.00');
+    expect(cart.items.find((item) => item.recordUuid === fixture.secondRecordUuid)?.price?.value).toBe(
+      '300.00',
+    );
     expect(cart.itemsTotal).toBe('551.00');
     fixture.store.offers[0].records[1].currentPrice.uuid = randomUUID();
     await projections.synchronize('store_product', fixture.store);
@@ -572,9 +741,9 @@ describe('Cart PostgreSQL invariants', () => {
     expect((await view()).items[0].productName).toBe('Версия 3');
     expect((await view()).items[0].reasons).not.toContain('sync_pending');
     expect(await projections.apply(incoming)).toBe('ignored');
-    expect(await projections.apply(event('product', { ...fixture.product, version: 2, name: 'Старая' }))).toBe(
-      'ignored',
-    );
+    expect(
+      await projections.apply(event('product', { ...fixture.product, version: 2, name: 'Старая' })),
+    ).toBe('ignored');
     expect((await view()).items[0].productName).toBe('Версия 3');
   });
 
@@ -587,8 +756,20 @@ describe('Cart PostgreSQL invariants', () => {
       storeProductByRecord: jest.fn(async () => missing.store),
       shopByUuid: jest.fn(async () => missing.shop),
       catalogProduct: jest.fn(async () => missing.product),
+      fileSnapshot: jest.fn(async (uuid: string) => ({
+        uuid,
+        version: 1,
+        name: 'missing.webp',
+        mime: 'image/webp',
+        status: 'ready',
+      })),
     };
-    const recovery = new ProjectionRecoveryService(db, gateway as unknown as SourceGateway, projections, config);
+    const recovery = new ProjectionRecoveryService(
+      db,
+      gateway as unknown as SourceGateway,
+      projections,
+      config,
+    );
     await recovery.recover();
     expect(gateway.storeProductByRecord).toHaveBeenCalledWith(missing.recordUuid);
     const [record] = await db.query('SELECT available FROM record_inventory_snapshot WHERE record_uuid=$1', [
@@ -635,6 +816,7 @@ describe('Cart PostgreSQL invariants', () => {
       article: item.article,
       clarifications: ['250 г'],
       imageUuid: fixture.imageUuid,
+      imagePath: `/images/${fixture.imageUuid}`,
       quantity: 2,
       expectedItemVersion: item.version,
       unitPrice: { uuid: fixture.priceUuid, value: '125.50', currencyCode: 'RUB' },
@@ -642,7 +824,9 @@ describe('Cart PostgreSQL invariants', () => {
     });
     expect(await view()).toEqual(cart);
     expect(await db.query('SELECT count(*)::int n FROM outbox_event')).toEqual(before);
-    expect((await db.query('SELECT count(*)::int n FROM cart_checkouts WHERE cart_uuid=$1', [cart.uuid]))[0].n).toBe(0);
+    expect(
+      (await db.query('SELECT count(*)::int n FROM cart_checkouts WHERE cart_uuid=$1', [cart.uuid]))[0].n,
+    ).toBe(0);
     await add();
     expect((await view()).items.find((line) => line.recordUuid === item.recordUuid)?.quantity).toBe(3);
   });
@@ -654,10 +838,17 @@ describe('Cart PostgreSQL invariants', () => {
     const queries = new CartQueryRepository(config);
     const read = queries.view.bind(queries);
     jest.spyOn(queries, 'view').mockImplementation(async (manager, row) => {
-      await db.query('UPDATE accounting_record_snapshot SET price_value=200 WHERE uuid=$1', [item.recordUuid]);
+      await db.query('UPDATE accounting_record_snapshot SET price_value=200 WHERE uuid=$1', [
+        item.recordUuid,
+      ]);
       return read(manager, row);
     });
-    const reader = new CartCheckoutQueryService(db, new CartRepository(events), queries, new CartSelectionFactory());
+    const reader = new CartCheckoutQueryService(
+      db,
+      new CartRepository(events),
+      queries,
+      new CartSelectionFactory(),
+    );
     const result = await reader.preview({
       ...scope(),
       cartUuid: cart.uuid,
@@ -835,9 +1026,9 @@ describe('Cart PostgreSQL invariants', () => {
     expect(result.status).toBe('cancelled');
     expect((await view()).items[0].checkoutUuid).toBeNull();
     await expect(checkouts.complete({ ...base, idempotencyKey: randomUUID() })).rejects.toThrow('terminal');
-    await expect(checkouts.cancel({ ...base, ownerUuid: randomUUID(), idempotencyKey: randomUUID() })).rejects.toThrow(
-      'not found',
-    );
+    await expect(
+      checkouts.cancel({ ...base, ownerUuid: randomUUID(), idempotencyKey: randomUUID() }),
+    ).rejects.toThrow('not found');
   });
 
   it('applies Order completion and its replay atomically to only the prepared rows', async () => {
@@ -876,7 +1067,9 @@ describe('Cart PostgreSQL invariants', () => {
     await controller.complete(event, context);
     const finished = await view();
     expect(finished.items.map((item) => item.recordUuid)).toEqual([fixture.secondRecordUuid]);
-    const [receipt] = await db.query('SELECT result FROM command_request WHERE command_id=$1', [event.eventUuid]);
+    const [receipt] = await db.query('SELECT result FROM command_request WHERE command_id=$1', [
+      event.eventUuid,
+    ]);
     expect(receipt.result.status).toBe('completed');
     await controller.complete(event, context);
     await controller.complete({ ...event, eventUuid: randomUUID() }, context);
@@ -886,7 +1079,10 @@ describe('Cart PostgreSQL invariants', () => {
 
     const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     try {
-      await controller.complete({ ...event, payload: { ...event.payload, ownerUuid: randomUUID() } }, context);
+      await controller.complete(
+        { ...event, payload: { ...event.payload, ownerUuid: randomUUID() } },
+        context,
+      );
       expect(channel.ack).toHaveBeenCalledTimes(3);
       expect(channel.nack).toHaveBeenCalledWith(context.getMessage(), false, false);
       expect((await view()).items[0].quantity).toBe(2);
@@ -968,8 +1164,12 @@ describe('Cart PostgreSQL invariants', () => {
       shop: { uuid: fixture.shopUuid, name: 'Центр' },
     });
     expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'active' }))).items.length).toBe(0);
-    expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'closed' }))).items[0].uuid).toBe(closed.uuid);
-    await expect(admin.getAll(query({ ownerUuid: fixture.ownerUuid, nextToken: 'invalid' }))).rejects.toThrow();
+    expect((await admin.getAll(query({ ownerUuid: otherOwner, status: 'closed' }))).items[0].uuid).toBe(
+      closed.uuid,
+    );
+    await expect(
+      admin.getAll(query({ ownerUuid: fixture.ownerUuid, nextToken: 'invalid' })),
+    ).rejects.toThrow();
     const detail = await admin.getByUuid(closed.uuid);
     expect(detail.closedAt).not.toBeNull();
     expect(detail.items[0].productName).toBe('Кофе');
@@ -982,7 +1182,9 @@ describe('Cart PostgreSQL invariants', () => {
     });
     await expect(admin.getByUuid(randomUUID())).rejects.toThrow('not found');
     expect(
-      await db.query('SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events'),
+      await db.query(
+        'SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events',
+      ),
     ).toEqual(before);
     expect(stock.assertStock).not.toHaveBeenCalled();
   });
@@ -1044,9 +1246,9 @@ describe('Cart PostgreSQL invariants', () => {
     await admin.remove(remove);
     expect((await view()).items).toHaveLength(0);
     const before = (await db.query('SELECT count(*)::int n FROM carts'))[0].n;
-    await expect(admin.add({ ...input, idempotencyKey: randomUUID(), cartUuid: randomUUID() })).rejects.toThrow(
-      'not found',
-    );
+    await expect(
+      admin.add({ ...input, idempotencyKey: randomUUID(), cartUuid: randomUUID() }),
+    ).rejects.toThrow('not found');
     expect((await db.query('SELECT count(*)::int n FROM carts'))[0].n).toBe(before);
     await carts.closeOwner({ idempotencyKey: randomUUID(), ownerUuid: fixture.ownerUuid });
     await expect(admin.add({ ...input, idempotencyKey: randomUUID() })).rejects.toThrow('closed');

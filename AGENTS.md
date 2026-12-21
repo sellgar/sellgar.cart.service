@@ -2,7 +2,7 @@
 
 Cart owns carts, quantities and its participation in Order checkout. Current checkout scope and accepted rules: `docs/checkout.md`; the workspace commerce RFC is historical context, not authority over newer user decisions.
 
-- Store owns prices and inventory; Product owns catalog names/status/images; Shop owns shop names.
+- Store owns prices and inventory; Product owns catalog names/status and variant–image associations; File owns image metadata; Shop owns shop names.
 - Keep exactly the required projection fields. No catalog history or inventory movements.
 - ownerUuid comes from verified internal session context; no owner discriminator or public user/session lookup.
 - Reads use local projections. Add/setQuantity and checkout preparation refresh the record's Store/Shop/Product projections from owners before checking availability. Recovery commits independently of a rejected command so an observed archive remains visible. Quantity commands additionally verify authoritative Store stock using the full snapshot; a sale conflict refreshes the projection before rejection. Checkout reserves belong to Order/Store.

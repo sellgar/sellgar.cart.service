@@ -13,6 +13,7 @@ export interface CartLineRow {
   product_name: string | null;
   variant_name: string | null;
   image_uuid: string | null;
+  image_file_name: string | null;
   product_status: string | null;
   variant_status: string | null;
   store_product_status: string | null;

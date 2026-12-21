@@ -14,6 +14,7 @@ environmentFile:
     DATABASE_DATABASE_NAME=cart_srv
     CART_DATABASE_SCHEMA=public
     CART_CURRENCY_CODE=RUB
+    AMQP_FILE_SRV_COMMAND_QUEUE=file_srv.service.queue
     AMQP_STORE_SRV_COMMAND_QUEUE=store_srv.command.queue
     PRODUCT_COMMAND_QUEUE=product.commands
     AMQP_SHOP_SRV_COMMAND_QUEUE=shop_srv.command.queue

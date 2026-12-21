@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { IsInt, IsISO8601, IsObject, IsString, IsUUID, Min } from 'class-validator';
 
 import { checked } from '../../common/checked';
+import { FilePayloadDto } from './file-payload.dto';
 
 import {
   InventoryPayloadDto,
@@ -10,7 +11,7 @@ import {
   StorePayloadDto,
 } from './source-payload.dto';
 
-export type ProjectionKind = 'shop' | 'product' | 'store_product' | 'record_inventory';
+export type ProjectionKind = 'file' | 'shop' | 'product' | 'store_product' | 'record_inventory';
 
 export class IntegrationEvent {
   @IsUUID() eventUuid: string;
@@ -25,6 +26,7 @@ export class IntegrationEvent {
 }
 
 export const sources = {
+  file: { producer: 'file_srv', schemaVersion: 1, type: FilePayloadDto, events: ['file.updated.v1'] },
   shop: {
     producer: 'shop_srv',
     schemaVersion: 3,

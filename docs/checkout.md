@@ -75,3 +75,36 @@ Build и изолированный RMQ smoke новых команд. Поль�
   точности, сохраняя поддержку прежнего безопасного integer envelope. Это проверено
   реальным outbox Order → Cart в сквозном smoke.
 - Схемы и временные consumers удаляются после проверки. Изменения не опубликованы.
+
+## Изображения
+
+Cart хранит `image_snapshot` (File UUID, имя, статус, версия) и
+`variant_image_snapshot` (variant UUID, image UUID, sort order). Обе ссылки
+таблицы связи защищены FK. Product сообщает ассоциации; его вложенные имена
+файлов игнорируются. Метаданные приходят напрямую из File `file.updated.v1`.
+Image использует общий inbox/version/gap/recovery и Cart outbox, включая приватные
+уведомления об изменении проекции. Удалённый файл остаётся tombstone;
+изображение исчезает из доступного preview без удаления связи с вариантом.
+
+Bootstrap и missing-parent recovery читают `file.getSnapshot` для отсутствующих
+Image перед применением Product. Чтение корзины и checkout preview не обращаются
+в File/Product. Авторитетный Product snapshot равной версии восстанавливает
+полные связи после миграции без повторных уведомлений при неизменных данных.
+
+Cart API возвращает выбранную `image: {uuid,fileName}|null`; отдельного `imageUuid` в позиции корзины нет.
+Preview выбирает первое ready-изображение по sort order/UUID и передаёт
+`imagePath: /images/<uuid>` либо null. Это публичный путь относительно CDN origin,
+не исходное имя файла и не внутренний storageKey. Order фиксирует его в JSONB;
+изменения проекций Cart не меняют снимок заказа.
+
+Порядок rollout: File migration/application → Order и Client gateway →
+остановка старого Cart, Cart migration и запуск нового Cart. Product не требует изменений.
+Миграция заменяет variant_snapshot.image_uuid таблицей связей: старый Cart
+нельзя оставлять работающим с новой схемой; обычный migrate-before-rollout без
+координации остановки для этой миграции не подходит. Миграция Cart сохраняет прежний
+image UUID как связь с sort order=0; metadata помечаются sync_pending до recovery.
+Витрина подключается к новому полю снимка отдельным этапом.
+
+Начальное восстановление запускается из bootstrap после подключения RMQ consumers,
+как и Identity recovery. Поэтому подписка на события уже существует в момент
+чтения исходных снимков. Повторный start не создаёт второй timer.
