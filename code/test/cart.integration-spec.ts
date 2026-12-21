@@ -442,6 +442,9 @@ describe('Cart PostgreSQL invariants', () => {
       canCheckout: true,
     });
     expect(result.items[0]).not.toHaveProperty('imageUuid');
+    const administrative = await admin.getByUuid(result.uuid);
+    expect(administrative.items[0].imageUuid).toBe(fixture.imageUuid);
+    expect(administrative.items[0].image).toEqual(result.items[0].image);
     expect(stock.assertStock).toHaveBeenCalledTimes(1);
     await view();
     expect(stock.assertStock).toHaveBeenCalledTimes(1);

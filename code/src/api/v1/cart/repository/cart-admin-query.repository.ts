@@ -81,6 +81,7 @@ export class CartAdminQueryRepository {
     const owners = await this.identities.owners(manager, [cart.owner_uuid]);
     return {
       ...view,
+      items: view.items.map((item) => ({ ...item, imageUuid: item.image?.uuid ?? null })),
       ...this.metadata(cart),
       owner: owners.get(cart.owner_uuid) ?? this.identities.unknown(),
     };
