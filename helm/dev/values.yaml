@@ -28,3 +28,21 @@ environmentFile:
     OUTBOX_RETRY_MAX_DELAY_MS=60000
     OUTBOX_PROCESSING_TIMEOUT_MS=60000
     OUTBOX_PUBLISH_TIMEOUT_MS=5000
+migration:
+  env:
+    FILE_LOCATION_MANIFEST:
+      value: /tmp/file-locations.json
+    FILE_LOCATION_MANIFEST_JSON:
+      valueFrom:
+        secretKeyRef:
+          name: file-location-migration
+          key: manifest.json
+          optional: true
+  command:
+  - /bin/sh
+  - -ec
+  args:
+  - 'node -e ''require("node:fs").writeFileSync(process.env.FILE_LOCATION_MANIFEST, process.env.FILE_LOCATION_MANIFEST_JSON
+    || JSON.stringify({version:1,files:[]}), {mode:0o600})''
+
+    exec node --env-file=.env node_modules/typeorm/cli.js -d dist/database/data-source.js migration:run'
