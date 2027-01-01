@@ -14,12 +14,10 @@ export interface CartLineRow {
   variant_name: string | null;
   image_uuid: string | null;
   image_file_name: string | null;
-  product_status: string | null;
-  variant_status: string | null;
-  store_product_status: string | null;
-  offer_status: string | null;
-  product_showing: boolean | null;
-  offer_showing: boolean | null;
+  image_source: 's3' | 'external' | null;
+  image_path: string | null;
+  not_sold: boolean;
+  temporarily_unavailable: boolean;
   price_uuid: string | null;
   price_value: string | null;
   currency_code: string | null;

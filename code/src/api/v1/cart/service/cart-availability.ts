@@ -9,19 +9,15 @@ const messages: Record<Unavailability, string> = {
   sync_pending: 'Данные уточняются',
   price_missing: 'Цена недоступна',
   currency_mismatch: 'Валюта товара недоступна',
-  out_of_stock: 'Нет в наличии',
+  out_of_stock: 'Под заказ',
   insufficient_stock: 'Выбранное количество недоступно',
   checkout_in_progress: 'Оформляется',
 };
 
 export function cartItemView(row: CartLineRow, shopUuid: string, currency: string): CartItemView {
   const reasons: Unavailability[] = [];
-  if (
-    [row.product_status, row.variant_status].includes('archived') ||
-    [row.store_product_status, row.offer_status].some((s) => s === 'disabled' || s === 'archived')
-  )
-    reasons.push('not_sold');
-  if (row.product_showing === false || row.offer_showing === false) reasons.push('hidden');
+  if (row.not_sold) reasons.push('not_sold');
+  if (row.temporarily_unavailable) reasons.push('hidden');
 
   const complete =
     row.record_exists &&
@@ -55,7 +51,14 @@ export function cartItemView(row: CartLineRow, shopUuid: string, currency: strin
     variantName: row.variant_name,
     article: row.article,
     clarifications: row.clarifications ?? [],
-    image: row.image_uuid ? { uuid: row.image_uuid, fileName: row.image_file_name } : null,
+    image: row.image_uuid
+      ? {
+          uuid: row.image_uuid,
+          source: row.image_source!,
+          path: row.image_path!,
+          fileName: row.image_file_name,
+        }
+      : null,
     quantity: row.quantity,
     version: row.version,
     checkoutUuid: row.checkout_uuid,

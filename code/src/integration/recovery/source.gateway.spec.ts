@@ -25,7 +25,6 @@ describe('Authoritative Store quantity checks', () => {
     client as unknown as ClientProxy,
     client as unknown as ClientProxy,
     new ConfigService({ SOURCE_REQUEST_TIMEOUT_MS: '5000' }),
-    client as unknown as ClientProxy,
   );
 
   it('accepts configuration strings and uses quantity minus reservation', async () => {

@@ -34,7 +34,6 @@ import { ProjectionController } from './integration/projection/projection.contro
 import { ProjectionService } from './integration/projection/projection.service';
 import { ProjectionRecoveryService } from './integration/recovery/projection-recovery.service';
 import {
-  SOURCE_FILE,
   SOURCE_PRODUCT,
   SOURCE_SHOP,
   SOURCE_STORE,
@@ -42,7 +41,6 @@ import {
 } from './integration/recovery/source.gateway';
 
 const clients = [
-  { name: SOURCE_FILE, queue: 'AMQP_FILE_SRV_COMMAND_QUEUE' },
   { name: IDENTITY_PROJECTION_SOURCE, queue: 'AMQP_IDENTITY_SRV_COMMAND_QUEUE' },
   { name: SOURCE_STORE, queue: 'AMQP_STORE_SRV_COMMAND_QUEUE' },
   { name: SOURCE_PRODUCT, queue: 'PRODUCT_COMMAND_QUEUE' },
@@ -80,11 +78,7 @@ const clients = [
                 password: config.getOrThrow('AMQP_PASSWORD'),
               },
             ],
-            queue: client.queue
-              ? client.name === SOURCE_FILE
-                ? config.get<string>(client.queue, 'file_srv.service.queue')
-                : config.getOrThrow<string>(client.queue)
-              : '',
+            queue: client.queue ? config.getOrThrow<string>(client.queue) : '',
             queueOptions: client.queue ? { durable: true } : { durable: false, autoDelete: true },
             persistent: true,
             ...(client.queue

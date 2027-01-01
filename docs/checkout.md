@@ -78,35 +78,21 @@ Build и изолированный RMQ smoke новых команд. Поль�
 
 ## Изображения
 
-Cart хранит `image_snapshot` (File UUID, имя, статус, версия) и
-`variant_image_snapshot` (variant UUID, image UUID, sort order). Обе ссылки
-таблицы связи защищены FK. Product сообщает ассоциации; его вложенные имена
-файлов игнорируются. Метаданные приходят напрямую из File `file.updated.v1`.
-Image использует общий inbox/version/gap/recovery и Cart outbox, включая приватные
-уведомления об изменении проекции. Удалённый файл остаётся tombstone;
-изображение исчезает из доступного preview без удаления связи с вариантом.
+Product snapshot schemaVersion=4 содержит полные вложения source/path/fileName,
+локальный imageUuid и sortOrder. Cart хранит их в variant_image_snapshot с FK
+только к варианту. image_snapshot, File-событий и File recovery RPC больше нет.
+Авторитетный Product snapshot той же версии восстанавливает связи без повторных
+уведомлений при неизменных данных. Чтение preview не обращается в File/Product.
 
-Bootstrap и missing-parent recovery читают `file.getSnapshot` для отсутствующих
-Image перед применением Product. Чтение корзины и checkout preview не обращаются
-в File/Product. Авторитетный Product snapshot равной версии восстанавливает
-полные связи после миграции без повторных уведомлений при неизменных данных.
+Cart API возвращает image:{uuid,source,path,fileName}|null. Административное чтение
+дополнительно сохраняет свой плоский imageUuid из той же записи. Preview выбирает
+первую ссылку по sortOrder/UUID и передаёт imageSource/imagePath в Order.
+Для s3 это точный ключ, для external — полный URL. Order фиксирует их в JSONB;
+изменение каталога не меняет соглашение. UI читает S3 через CDN /files/<path>.
 
-Cart API возвращает выбранную `image: {uuid,fileName}|null`; отдельного `imageUuid` в позиции корзины нет.
-Административный `cart.admin.getByUuid` дополнительно сохраняет свой существующий плоский
-`imageUuid`, вычисленный из этой же relation. Admin Gateway и админка не меняют контракт;
-отдельного источника идентификатора и чтения старой колонки нет.
-Preview выбирает первое ready-изображение по sort order/UUID и передаёт
-`imagePath: /images/<uuid>` либо null. Это публичный путь относительно CDN origin,
-не исходное имя файла и не внутренний storageKey. Order фиксирует его в JSONB;
-изменения проекций Cart не меняют снимок заказа.
-
-Порядок rollout: File migration/application → Order и Client gateway →
-остановка старого Cart, Cart migration и запуск нового Cart. Product не требует изменений.
-Миграция заменяет variant_snapshot.image_uuid таблицей связей: старый Cart
-нельзя оставлять работающим с новой схемой; обычный migrate-before-rollout без
-координации остановки для этой миграции не подходит. Миграция Cart сохраняет прежний
-image UUID как связь с sort order=0; metadata помечаются sync_pending до recovery.
-Витрина подключается к новому полю снимка отдельным этапом.
+Переход требует координации File/Product/Store/Cart/Order/gateway: старые Product v3
+нужно доставить до остановки, сделать backup и применить новые миграции с приватным
+FILE_LOCATION_MANIFEST. Подробнее — ../../sellgar.file.service/docs/unified-file-service.md.
 
 Начальное восстановление запускается из bootstrap после подключения RMQ consumers,
 как и Identity recovery. Поэтому подписка на события уже существует в момент

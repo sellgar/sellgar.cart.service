@@ -8,6 +8,7 @@ export interface CartSelectionItemEntity {
   article: string | null;
   clarifications: string[];
   imageUuid: string | null;
+  imageSource: 's3' | 'external' | null;
   imagePath: string | null;
   quantity: number;
   expectedItemVersion: string;

@@ -10,7 +10,6 @@ export class ProjectionController {
   constructor(private readonly projections: ProjectionService) {}
 
   @EventPattern<unknown>([
-    'file.updated.v1',
     'store.product.created',
     'store.product.updated',
     'store.product.archived',

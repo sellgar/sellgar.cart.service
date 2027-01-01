@@ -204,7 +204,7 @@ async function smoke(): Promise<void> {
     store.version++;
     store.status = 'disabled';
     await publish('store_product', store);
-    await until(read, (v) => v.items[0].message === 'Товар больше не продается');
+    await until(read, (v) => v.items[0].message === 'Временно недоступен');
     const inventory = store.offers
       .flatMap((o: any) => o.records)
       .find((r: any) => r.uuid === record.uuid).inventory;
@@ -217,7 +217,7 @@ async function smoke(): Promise<void> {
     store.status = 'active';
     store.showing = true;
     await publish('store_product', store);
-    await until(read, (v) => v.items[0].message === 'Нет в наличии');
+    await until(read, (v) => v.items[0].message === 'Под заказ');
     inventory.version++;
     inventory.quantity = original.quantity;
     inventory.reserved = original.reserved;

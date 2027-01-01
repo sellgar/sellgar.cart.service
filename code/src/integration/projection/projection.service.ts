@@ -5,7 +5,6 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { checked } from '../../common/checked';
 import { CartEventsRepository } from '../outbox/cart-events.repository';
-import { FilePayloadDto } from './file-payload.dto';
 import { IntegrationEvent, integrationEvent, ProjectionKind, sources } from './integration-event';
 import {
   InventoryPayloadDto,
@@ -16,7 +15,7 @@ import {
 
 import { legacyStoreSnapshot, storePayload } from './store-payload';
 
-type Payload = FilePayloadDto | InventoryPayloadDto | ProductPayloadDto | ShopPayloadDto | StorePayloadDto;
+type Payload = InventoryPayloadDto | ProductPayloadDto | ShopPayloadDto | StorePayloadDto;
 type ApplyResult = 'processed' | 'ignored' | 'parked';
 
 @Injectable()
@@ -30,8 +29,6 @@ export class ProjectionService {
     const event = await integrationEvent(input);
     const payload = await this.payload(event.aggregateType, event.payload, event.schemaVersion === 2);
     this.matches(event, payload);
-    if (event.aggregateType === 'file' && !(payload as FilePayloadDto).mime.startsWith('image/'))
-      return 'ignored';
 
     return this.source.transaction(async (manager) => {
       await this.lock(manager, event.aggregateType, event.aggregateUuid);
@@ -142,7 +139,6 @@ export class ProjectionService {
 
   private async version(manager: EntityManager, kind: ProjectionKind, payload: Payload): Promise<number> {
     const tables = {
-      file: 'image_snapshot',
       shop: 'shop_snapshot',
       product: 'product_snapshot',
       store_product: 'store_product_snapshot',
@@ -159,20 +155,6 @@ export class ProjectionService {
     kind: ProjectionKind,
     payload: Payload,
   ): Promise<boolean> {
-    if (kind === 'product') {
-      const uuids = [
-        ...new Set(
-          (payload as ProductPayloadDto).variants.flatMap((v) => v.images.map((image) => image.imageUuid)),
-        ),
-      ];
-      const [result] = await manager.query(
-        `SELECT NOT EXISTS(SELECT 1 FROM unnest($1::uuid[]) wanted(uuid)
-        LEFT JOIN image_snapshot image ON image.uuid=wanted.uuid AND image.source_version > 0
-        WHERE image.uuid IS NULL) AS ready`,
-        [uuids],
-      );
-      return result.ready;
-    }
     if (kind === 'record_inventory') {
       const [record] = await manager.query('SELECT 1 FROM accounting_record_snapshot WHERE uuid=$1', [
         (payload as InventoryPayloadDto).recordUuid,
@@ -204,15 +186,7 @@ export class ProjectionService {
     if (authoritative && kind === 'product' && payload.version === current)
       return this.writeVariantImages(manager, payload as ProductPayloadDto);
     if (payload.version <= current) return false;
-    if (kind === 'file') {
-      const image = payload as FilePayloadDto;
-      if (!image.mime.startsWith('image/')) throw new BadRequestException('Referenced file is not an image');
-      await manager.query(
-        `INSERT INTO image_snapshot(uuid,file_name,status,source_version) VALUES($1,$2,$3,$4)
-        ON CONFLICT(uuid) DO UPDATE SET file_name=EXCLUDED.file_name,status=EXCLUDED.status,source_version=EXCLUDED.source_version`,
-        [image.uuid, image.name, image.status, image.version],
-      );
-    } else if (kind === 'shop') {
+    if (kind === 'shop') {
       const shop = payload as ShopPayloadDto;
       await manager.query(
         `INSERT INTO shop_snapshot(uuid,name,source_version) VALUES ($1,$2,$3)
@@ -265,10 +239,12 @@ export class ProjectionService {
       changed = changed || removed.count > 0;
       for (const image of variant.images) {
         const rows = await manager.query(
-          `INSERT INTO variant_image_snapshot(variant_uuid,image_uuid,sort_order)
-          VALUES($1,$2,$3) ON CONFLICT(variant_uuid,image_uuid) DO UPDATE SET sort_order=EXCLUDED.sort_order
-          WHERE variant_image_snapshot.sort_order IS DISTINCT FROM EXCLUDED.sort_order RETURNING variant_uuid`,
-          [variant.uuid, image.imageUuid, image.sortOrder],
+          `INSERT INTO variant_image_snapshot(variant_uuid,image_uuid,sort_order,source,path,file_name)
+          VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(variant_uuid,image_uuid) DO UPDATE SET
+            sort_order=EXCLUDED.sort_order,source=EXCLUDED.source,path=EXCLUDED.path,file_name=EXCLUDED.file_name
+          WHERE (variant_image_snapshot.sort_order,variant_image_snapshot.source,variant_image_snapshot.path,variant_image_snapshot.file_name)
+            IS DISTINCT FROM (EXCLUDED.sort_order,EXCLUDED.source,EXCLUDED.path,EXCLUDED.file_name) RETURNING variant_uuid`,
+          [variant.uuid, image.imageUuid, image.sortOrder, image.source, image.path, image.fileName],
         );
         changed = changed || rows.length > 0;
       }
@@ -438,7 +414,6 @@ export class ProjectionService {
     eventUuid: string | null,
   ): Promise<void> {
     const column = {
-      file: 'vi.image_uuid',
       shop: 'c.shop_uuid',
       product: 'sp.product_uuid',
       store_product: 'sp.uuid',
@@ -449,7 +424,6 @@ export class ProjectionService {
       `SELECT DISTINCT c.uuid,c.owner_uuid,c.shop_uuid FROM carts c
       LEFT JOIN cart_items ci ON ci.cart_uuid=c.uuid LEFT JOIN accounting_record_snapshot ar ON ar.uuid=ci.record_uuid
       LEFT JOIN store_offer_snapshot o ON o.uuid=ar.offer_uuid LEFT JOIN store_product_snapshot sp ON sp.uuid=o.store_product_uuid
-      LEFT JOIN variant_image_snapshot vi ON vi.variant_uuid=o.variant_uuid
       WHERE c.closed_at IS NULL AND ${column}=$1`,
       [uuid],
     );

@@ -41,9 +41,6 @@ export class ProjectionRecoveryService implements OnModuleDestroy {
 
   async synchronize(kind: ProjectionKind, uuid: string): Promise<void> {
     switch (kind) {
-      case 'file':
-        await this.projections.synchronize('file', await this.gateway.fileSnapshot(uuid));
-        return;
       case 'shop':
         await this.projections.synchronize('shop', await this.gateway.shopByUuid(uuid));
         return;
@@ -100,23 +97,12 @@ export class ProjectionRecoveryService implements OnModuleDestroy {
   }
 
   async recover(): Promise<void> {
-    const missing: { uuid: string }[] = await this.source.query(
-      'SELECT uuid FROM image_snapshot WHERE source_version=0 ORDER BY uuid LIMIT 50',
-    );
-    for (const image of missing) {
-      if (this.stopped) break;
-      try {
-        await this.synchronize('file', image.uuid);
-      } catch {
-        this.logger.warn('Image projection recovery pending');
-      }
-    }
     const issues: {
       aggregate_type: ProjectionKind;
       aggregate_uuid: string;
       payload: { recordUuid?: string };
     }[] = await this.source.query(`SELECT ie.aggregate_type,ie.aggregate_uuid,ie.payload
-      FROM sync_issue si JOIN inbox_event ie USING(event_uuid) WHERE si.resolved_at IS NULL AND ie.producer IN ('file_srv','product_srv','shop_srv','store_srv') ORDER BY si.created_at LIMIT 50`);
+      FROM sync_issue si JOIN inbox_event ie USING(event_uuid) WHERE si.resolved_at IS NULL AND ie.producer IN ('product_srv','shop_srv','store_srv') ORDER BY si.created_at LIMIT 50`);
     for (const issue of issues) {
       if (this.stopped) break;
       try {
@@ -132,17 +118,6 @@ export class ProjectionRecoveryService implements OnModuleDestroy {
 
   private async product(uuid: string): Promise<void> {
     const product = await checked(ProductPayloadDto, await this.gateway.catalogProduct(uuid));
-    const imageUuids = [
-      ...new Set(product.variants.flatMap((v) => v.images.map((image) => image.imageUuid))),
-    ];
-    const known: { uuid: string }[] = await this.source.query(
-      'SELECT uuid FROM image_snapshot WHERE uuid=ANY($1::uuid[]) AND source_version > 0',
-      [imageUuids],
-    );
-    const present = new Set(known.map((image) => image.uuid));
-    for (const imageUuid of imageUuids) {
-      if (!present.has(imageUuid)) await this.synchronize('file', imageUuid);
-    }
     await this.projections.synchronize('product', product);
   }
 

@@ -5,6 +5,8 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  MaxLength,
+  MinLength,
   IsInt,
   IsString,
   IsUUID,
@@ -17,6 +19,9 @@ import {
 } from 'class-validator';
 
 export class SourceImageDto {
+  @IsIn(['s3', 'external']) source: 's3' | 'external';
+  @IsString() @MinLength(1) @MaxLength(2048) path: string;
+  @IsString() @MinLength(1) @MaxLength(256) fileName: string;
   @IsUUID() imageUuid: string;
   @IsInt() @Min(0) sortOrder: number;
 }

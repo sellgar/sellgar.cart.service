@@ -59,26 +59,17 @@ describe('Cart PostgreSQL invariants', () => {
   const view = () => carts.get(scope());
   const event = (kind: string, payload: any, version = payload.version) => ({
     eventUuid: randomUUID(),
-    producer:
-      kind === 'file'
-        ? 'file_srv'
-        : kind === 'product'
-          ? 'product_srv'
-          : kind === 'shop'
-            ? 'shop_srv'
-            : 'store_srv',
-    schemaVersion: kind === 'file' ? 1 : kind === 'record_inventory' ? 2 : 3,
+    producer: kind === 'product' ? 'product_srv' : kind === 'shop' ? 'shop_srv' : 'store_srv',
+    schemaVersion: kind === 'product' ? 4 : kind === 'record_inventory' ? 2 : 3,
     aggregateType: kind,
     aggregateUuid: payload.uuid,
     aggregateVersion: version,
     eventType:
-      kind === 'file'
-        ? 'file.updated.v1'
-        : kind === 'store_product'
-          ? 'store.product.updated'
-          : kind === 'record_inventory'
-            ? 'store.inventory.updated'
-            : `${kind}.updated`,
+      kind === 'store_product'
+        ? 'store.product.updated'
+        : kind === 'record_inventory'
+          ? 'store.inventory.updated'
+          : `${kind}.updated`,
     occurredAt: new Date().toISOString(),
     payload,
   });
@@ -103,7 +94,14 @@ describe('Cart PostgreSQL invariants', () => {
       name: 'Кофе',
       status: 'active',
       variants: [
-        { uuid: variantUuid, name: 'Арабика', status: 'active', images: [{ imageUuid, sortOrder: 0 }] },
+        {
+          uuid: variantUuid,
+          name: 'Арабика',
+          status: 'active',
+          images: [
+            { imageUuid, source: 's3', path: 'images/coffee.webp', fileName: 'coffee.webp', sortOrder: 0 },
+          ],
+        },
       ],
     };
     const record = (uuid: string, inventory: string) => ({
@@ -186,13 +184,6 @@ describe('Cart PostgreSQL invariants', () => {
         storeProductByRecord: async () => fixture.store,
         shopByUuid: async () => fixture.shop,
         catalogProduct: async () => fixture.product,
-        fileSnapshot: async (uuid: string) => ({
-          uuid,
-          version: 1,
-          name: 'coffee.webp',
-          mime: 'image/webp',
-          status: 'ready',
-        }),
       } as unknown as SourceGateway,
       projections,
       config,
@@ -233,13 +224,6 @@ describe('Cart PostgreSQL invariants', () => {
     await customer(fixture.ownerUuid);
     stock.assertStock.mockReset().mockResolvedValue(undefined);
     await projections.synchronize('shop', fixture.shop);
-    await projections.synchronize('file', {
-      uuid: fixture.imageUuid,
-      version: 1,
-      name: 'coffee.webp',
-      mime: 'image/webp',
-      status: 'ready',
-    });
     await projections.synchronize('product', fixture.product);
     await projections.synchronize('store_product', fixture.store);
   });
@@ -253,8 +237,8 @@ describe('Cart PostgreSQL invariants', () => {
 
   it('migrates the cart tables plus the local identity projection without an owner discriminator', async () => {
     const tables = await db.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [schema]);
-    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(18);
-    expect(tables).toContainEqual({ tablename: 'image_snapshot' });
+    expect(tables.filter((t: any) => t.tablename !== 'migrations')).toHaveLength(17);
+    expect(tables).not.toContainEqual({ tablename: 'image_snapshot' });
     expect(tables).toContainEqual({ tablename: 'variant_image_snapshot' });
     expect(tables).toContainEqual({ tablename: 'customer_account_snapshot' });
     expect(tables).toContainEqual({ tablename: 'customer_profile_snapshot' });
@@ -268,131 +252,73 @@ describe('Cart PostgreSQL invariants', () => {
     );
   });
 
-  it('preserves the complete ordered relation with foreign keys on both sides', async () => {
+  it('projects complete ordered links from Product without a File dependency', async () => {
     await add();
     const another = randomUUID();
-    await projections.synchronize('file', {
-      uuid: another,
-      version: 1,
-      name: 'second.webp',
-      mime: 'image/webp',
-      status: 'ready',
-    });
     const product = structuredClone(fixture.product);
     product.version = 2;
     product.variants[0].images = [
-      { imageUuid: fixture.imageUuid, sortOrder: 10 },
-      { imageUuid: another, sortOrder: 1 },
+      { ...product.variants[0].images[0], sortOrder: 10 },
+      {
+        imageUuid: another,
+        source: 'external',
+        path: 'https://example.test/second.webp',
+        fileName: 'second.webp',
+        sortOrder: 1,
+      },
     ];
-    await projections.apply(event('product', product));
-    const links = () =>
-      db.query(
-        'SELECT image_uuid,sort_order FROM variant_image_snapshot WHERE variant_uuid=$1 ORDER BY sort_order,image_uuid',
-        [fixture.variantUuid],
-      );
-    expect(await links()).toEqual([
-      { image_uuid: another, sort_order: 1 },
-      { image_uuid: fixture.imageUuid, sort_order: 10 },
-    ]);
-    expect((await view()).items[0].image).toEqual({ uuid: another, fileName: 'second.webp' });
-    await expect(db.query('DELETE FROM image_snapshot WHERE uuid=$1', [another])).rejects.toThrow(
-      'foreign key',
-    );
-    await expect(
-      db.query('INSERT INTO variant_image_snapshot(variant_uuid,image_uuid,sort_order) VALUES($1,$2,0)', [
-        randomUUID(),
-        another,
-      ]),
-    ).rejects.toThrow('foreign key');
-
-    product.version = 3;
-    product.variants[0].images = [{ imageUuid: fixture.imageUuid, sortOrder: 0 }];
-    await projections.apply(event('product', product));
-    expect(await links()).toEqual([{ image_uuid: fixture.imageUuid, sort_order: 0 }]);
-    expect((await view()).items[0].image?.uuid).toBe(fixture.imageUuid);
-    expect(await db.query('SELECT uuid FROM image_snapshot WHERE uuid=$1', [another])).toHaveLength(1);
-  });
-
-  it('updates Image from File independently of Product, deduplicates and recovers source gaps', async () => {
-    await add();
-    const file = {
-      uuid: fixture.imageUuid,
-      version: 2,
-      name: 'renamed.webp',
-      mime: 'image/webp',
-      status: 'ready',
-    };
-    const update = event('file', file);
+    const update = event('product', product);
     expect(await projections.apply(update)).toBe('processed');
-    expect((await view()).items[0].image?.fileName).toBe('renamed.webp');
+    expect((await view()).items[0].image).toEqual({
+      uuid: another,
+      source: 'external',
+      path: 'https://example.test/second.webp',
+      fileName: 'second.webp',
+    });
     expect(await projections.apply(update)).toBe('ignored');
-    expect(await projections.apply(event('file', { ...file, version: 1, name: 'stale.webp' }))).toBe(
-      'ignored',
-    );
-    expect(
-      (await db.query('SELECT source_version FROM product_snapshot WHERE uuid=$1', [fixture.productUuid]))[0]
-        .source_version,
-    ).toBe(1);
-    const [notice] = await db.query(
-      "SELECT payload FROM outbox_event WHERE aggregate_type='cart_projection_file' AND aggregate_uuid=$1",
-      [file.uuid],
-    );
-    expect(notice.payload.targets).toEqual([
-      { cartUuid: (await view()).uuid, ownerUuid: fixture.ownerUuid, shopUuid: fixture.shopUuid },
-    ]);
-
-    const deleted = { ...file, version: 4, status: 'deleted' };
-    expect(await projections.apply(event('file', deleted))).toBe('parked');
-    await projections.synchronize('file', deleted);
-    expect((await view()).items[0].image).toBeNull();
-    expect(
-      (
-        await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
-          fixture.variantUuid,
-        ])
-      )[0].image_uuid,
-    ).toBe(file.uuid);
-    expect(await projections.apply(event('file', { ...file, version: 3 }))).toBe('ignored');
-  });
-
-  it('parks a missing Image dependency and restores relations from independent owners', async () => {
-    const unknown = randomUUID();
-    const product = structuredClone(fixture.product);
-    product.version = 2;
-    product.variants[0].images = [{ imageUuid: unknown, sortOrder: 0 }];
-    expect(await projections.apply(event('product', product))).toBe('parked');
-    await expect(projections.synchronize('product', product)).rejects.toThrow('dependencies');
-    const prior = fixture.product;
-    fixture.product = product;
-    await recovery.recover();
-    fixture.product = prior;
-    expect(
-      (
-        await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
-          fixture.variantUuid,
-        ])
-      )[0].image_uuid,
-    ).toBe(unknown);
-    expect(
-      (await db.query('SELECT file_name FROM image_snapshot WHERE uuid=$1', [unknown]))[0].file_name,
-    ).toBe('coffee.webp');
-  });
-
-  it('restores migrated image metadata and full relations at the same product version', async () => {
-    const second = randomUUID();
-    const product = structuredClone(fixture.product);
-    product.variants[0].images.push({ imageUuid: second, sortOrder: 1 });
-    fixture.product = product;
-    await db.query(
-      "UPDATE image_snapshot SET file_name=NULL,status='sync_pending',source_version=0 WHERE uuid=$1",
-      [fixture.imageUuid],
-    );
-    await recovery.synchronize('product', fixture.productUuid);
+    expect(await projections.apply(event('product', fixture.product))).toBe('ignored');
+    await expect(
+      db.query(
+        "INSERT INTO variant_image_snapshot(variant_uuid,image_uuid,sort_order,source,path,file_name) VALUES($1,$2,0,'s3','images/new.webp','new.webp')",
+        [randomUUID(), randomUUID()],
+      ),
+    ).rejects.toThrow('foreign key');
+    product.version = 3;
+    product.variants[0].images = [{ ...fixture.product.variants[0].images[0] }];
+    await projections.apply(event('product', product));
+    expect((await view()).items[0].image?.uuid).toBe(fixture.imageUuid);
     expect(
       await db.query('SELECT image_uuid FROM variant_image_snapshot WHERE variant_uuid=$1', [
         fixture.variantUuid,
       ]),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
+    expect(await db.query('SELECT to_regclass($1) AS name', [`${schema}.image_snapshot`])).toEqual([
+      { name: null },
+    ]);
+  });
+
+  it('restores owned image metadata and full relations at the same Product version', async () => {
+    const second = randomUUID();
+    fixture.product.variants[0].images.push({
+      imageUuid: second,
+      source: 's3',
+      path: 'images/second.webp',
+      fileName: 'second.webp',
+      sortOrder: 1,
+    });
+    await db.query(
+      "UPDATE variant_image_snapshot SET path='images/stale.webp',file_name='stale.webp' WHERE variant_uuid=$1",
+      [fixture.variantUuid],
+    );
+    await recovery.synchronize('product', fixture.productUuid);
+    const rows = await db.query(
+      'SELECT image_uuid,path FROM variant_image_snapshot WHERE variant_uuid=$1 ORDER BY sort_order',
+      [fixture.variantUuid],
+    );
+    expect(rows).toEqual([
+      { image_uuid: fixture.imageUuid, path: 'images/coffee.webp' },
+      { image_uuid: second, path: 'images/second.webp' },
+    ]);
     const [before] = await db.query('SELECT count(*)::int count FROM outbox_event');
     await recovery.synchronize('product', fixture.productUuid);
     expect(await db.query('SELECT count(*)::int count FROM outbox_event')).toEqual([before]);
@@ -472,13 +398,6 @@ describe('Cart PostgreSQL invariants', () => {
   it('rejects a foreign-shop record without modifying the cart', async () => {
     const second = data();
     await projections.synchronize('shop', second.shop);
-    await projections.synchronize('file', {
-      uuid: second.imageUuid,
-      version: 1,
-      name: 'other.webp',
-      mime: 'image/webp',
-      status: 'ready',
-    });
     await projections.synchronize('product', second.product);
     await projections.synchronize('store_product', second.store);
     await expect(add(1, second.recordUuid)).rejects.toThrow();
@@ -625,6 +544,35 @@ describe('Cart PostgreSQL invariants', () => {
     expect((await view()).items[0].message).toBe('Товар больше не продается');
   });
 
+  it('distinguishes a temporarily disabled sale from an archived sale without dropping the cart row', async () => {
+    await add(2);
+    for (const target of ['product', 'offer']) {
+      fixture.store.version++;
+      if (target === 'product') fixture.store.status = 'disabled';
+      else fixture.store.offers[0].status = 'disabled';
+      await projections.apply(event('store_product', fixture.store));
+      expect((await view()).items[0]).toMatchObject({
+        quantity: 2,
+        reasons: ['hidden'],
+        message: 'Временно недоступен',
+        canCheckout: false,
+        canRemove: true,
+      });
+      fixture.store.status = 'active';
+      fixture.store.offers[0].status = 'active';
+    }
+    fixture.store.version++;
+    fixture.store.offers[0].status = 'archived';
+    await projections.apply(event('store_product', fixture.store));
+    expect((await view()).items[0]).toMatchObject({
+      quantity: 2,
+      reasons: ['not_sold'],
+      message: 'Товар больше не продается',
+      canCheckout: false,
+      canRemove: true,
+    });
+  });
+
   it('retains depleted/deficient quantities and does not confuse zero price with absent price', async () => {
     await add(4);
     const inventory = {
@@ -639,7 +587,11 @@ describe('Cart PostgreSQL invariants', () => {
     inventory.version = 3;
     inventory.quantity = 2;
     await projections.apply(event('record_inventory', inventory));
-    expect((await view()).items[0].message).toBe('Нет в наличии');
+    expect((await view()).items[0]).toMatchObject({
+      message: 'Под заказ',
+      canCheckout: false,
+      canIncrease: false,
+    });
     fixture.store.version = 2;
     fixture.store.offers[0].records[0].currentPrice.value = '0.00';
     await projections.apply(event('store_product', fixture.store));
@@ -819,7 +771,8 @@ describe('Cart PostgreSQL invariants', () => {
       article: item.article,
       clarifications: ['250 г'],
       imageUuid: fixture.imageUuid,
-      imagePath: `/images/${fixture.imageUuid}`,
+      imageSource: 's3',
+      imagePath: 'images/coffee.webp',
       quantity: 2,
       expectedItemVersion: item.version,
       unitPrice: { uuid: fixture.priceUuid, value: '125.50', currencyCode: 'RUB' },

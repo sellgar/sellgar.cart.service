@@ -6,7 +6,6 @@ import { CartItemModel } from './cart-items.model';
 import { CartCheckoutModel } from './cart-checkouts.model';
 import { ShopSnapshotModel } from './shop-snapshot.model';
 import { ProductSnapshotModel } from './product-snapshot.model';
-import { ImageSnapshotModel } from './image-snapshot.model';
 import { VariantImageSnapshotModel } from './variant-image-snapshot.model';
 import { VariantSnapshotModel } from './variant-snapshot.model';
 import { StoreProductSnapshotModel } from './store-product-snapshot.model';
@@ -27,7 +26,6 @@ export const CART_MODELS = [
   ShopSnapshotModel,
   ProductSnapshotModel,
   VariantSnapshotModel,
-  ImageSnapshotModel,
   VariantImageSnapshotModel,
   StoreProductSnapshotModel,
   StoreOfferSnapshotModel,

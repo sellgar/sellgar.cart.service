@@ -2,11 +2,15 @@
 
 Cart owns carts, quantities and its participation in Order checkout. Current checkout scope and accepted rules: `docs/checkout.md`; the workspace commerce RFC is historical context, not authority over newer user decisions.
 
-- Store owns prices and inventory; Product owns catalog names/status and variant–image associations; File owns image metadata; Shop owns shop names.
+- Store owns prices and inventory; Product owns catalog names/status and complete variant image locations; File owns storage; Shop owns shop names.
 - Keep exactly the required projection fields. No catalog history or inventory movements.
 - ownerUuid comes from verified internal session context; no owner discriminator or public user/session lookup.
 - Reads use local projections. Add/setQuantity and checkout preparation refresh the record's Store/Shop/Product projections from owners before checking availability. Recovery commits independently of a rejected command so an observed archive remains visible. Quantity commands additionally verify authoritative Store stock using the full snapshot; a sale conflict refreshes the projection before rejection. Checkout reserves belong to Order/Store.
 - Архивные/отключённые и скрытые строки сохраняются с причиной и возможностью удаления, но исключаются из itemsTotal и оформления. Не создавать отдельную систему сообщений вместо существующих причин недоступности.
+- `archived` Store/Product/Variant означает «Больше не продаётся», `disabled` Store или
+  showing=false — «Временно недоступен». Эти признаки вычисляет SQL Cart. Нулевой остаток
+  в корзине помечается «Под заказ»; это не разрешает оформление без остатка и не фиксирует
+  цену будущего заказа. Для витрины сценарий «под заказ» пока не реализуется.
 - Explicit migrations; synchronize is disabled.
 - Atomic commands/outbox, inbox source version checks, recover gaps from owners.
 - Use @sellgar/outbox from library/sellgar.outbox.library for writer, repository, relay, retries, timeouts and metrics. AppModule registers it once with CART_OUTBOX_OPTIONS; CartEventsRepository only builds domain events and passes the current EntityManager to OutboxWriter. Do not recreate local relay/repository implementations. yarn build builds the workspace library first.
@@ -51,3 +55,10 @@ Cart owns carts, quantities and its participation in Order checkout. Current che
 - Контракт и проверки: backend/service/sellgar.identity.service/docs/account-realms.md в workspace.
 
 - Проекция аккаунта не содержит email/phone/login; эти идентификаторы входа остаются в Identity. RemoveIdentityLoginData1797200000000 удаляет их из локальной draft-схемы и inbox; v2 очищается при чтении, v1 хранит только ссылку для recovery. Контакты оформления принадлежат самому заказу.
+
+## Owned image locations
+
+Product events require schemaVersion=4, with source/path/fileName in each attachment.
+variant_image_snapshot stores these fields without a File FK. No image_snapshot,
+File event subscription or File recovery RPC exists. Order selection freezes
+imageSource/imagePath directly from the selected Product attachment.
