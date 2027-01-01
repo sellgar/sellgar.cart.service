@@ -4,21 +4,7 @@ import { of, throwError } from 'rxjs';
 
 import { SourceGateway } from './source.gateway';
 
-describe('Authoritative Store quantity checks', () => {
-  const product = {
-    uuid: 'product',
-    shopUuid: 'shop',
-    status: 'active',
-    showing: true,
-    offers: [
-      {
-        uuid: 'offer',
-        status: 'active',
-        showing: true,
-        records: [{ uuid: 'record', inventory: { quantity: 5, reserved: 2 } }],
-      },
-    ],
-  };
+describe('Projection recovery sources', () => {
   const client = { send: jest.fn() };
   const gateway = new SourceGateway(
     client as unknown as ClientProxy,
@@ -27,37 +13,29 @@ describe('Authoritative Store quantity checks', () => {
     new ConfigService({ SOURCE_REQUEST_TIMEOUT_MS: '5000' }),
   );
 
-  it('accepts configuration strings and uses quantity minus reservation', async () => {
-    client.send.mockReturnValue(of(product));
-    await expect(gateway.assertStock('product', 'offer', 'record', 'shop', 3)).resolves.toBeUndefined();
-    await expect(gateway.assertStock('product', 'offer', 'record', 'shop', 4)).rejects.toThrow(
-      'requested quantity',
-    );
-  });
+  beforeEach(() => client.send.mockReset());
 
-  it('distinguishes source outage from sale restrictions', async () => {
-    client.send.mockReturnValue(throwError(() => new Error('transport unavailable')));
-    await expect(gateway.assertStock('product', 'offer', 'record', 'shop', 1)).rejects.toThrow(
-      'source is unavailable',
-    );
-    client.send.mockReturnValue(of({ ...product, showing: false }));
-    await expect(gateway.assertStock('product', 'offer', 'record', 'shop', 1)).rejects.toThrow(
-      'sellable record',
-    );
-  });
-
-  it('uses full snapshots to distinguish an archived sale from a missing ordinary card', async () => {
-    client.send.mockClear();
-    client.send.mockReturnValue(of(product));
-    await gateway.storeProductSnapshot('product');
-    await gateway.allStoreProducts('next');
+  it('reads full snapshots including archived sales and passes bootstrap continuation tokens', async () => {
+    const snapshot = { uuid: 'store-product', version: 2, status: 'archived', offers: [] };
+    client.send.mockReturnValue(of(snapshot));
+    await expect(gateway.storeProductSnapshot('store-product')).resolves.toEqual(snapshot);
+    await gateway.storeProductByRecord('record');
+    await gateway.allStoreProducts('store-next');
     await gateway.catalogProduct('catalog');
-    await gateway.assertStock('product', 'offer', 'record', 'shop', 1);
+    await gateway.allShops('shop-next');
+    await gateway.shopByUuid('shop');
     expect(client.send.mock.calls).toEqual([
-      [{ cmd: 'store.product.getSnapshot' }, { uuid: 'product' }],
-      [{ cmd: 'store.product.getSnapshots' }, { query: { limit: 100, nextToken: 'next' } }],
+      [{ cmd: 'store.product.getSnapshot' }, { uuid: 'store-product' }],
+      [{ cmd: 'store.product.getByRecordUuid' }, { recordUuid: 'record' }],
+      [{ cmd: 'store.product.getSnapshots' }, { query: { limit: 100, nextToken: 'store-next' } }],
       [{ cmd: 'catalog.v2.product.getSnapshot' }, { uuid: 'catalog' }],
-      [{ cmd: 'store.product.getSnapshot' }, { uuid: 'product' }],
+      [{ cmd: 'shop.getAll' }, { limit: 100, nextToken: 'shop-next' }],
+      [{ cmd: 'shop.getByUuid' }, { uuid: 'shop' }],
     ]);
+  });
+
+  it('reports transport failure to the recovery worker', async () => {
+    client.send.mockReturnValue(throwError(() => new Error('transport unavailable')));
+    await expect(gateway.storeProductSnapshot('store-product')).rejects.toThrow('source is unavailable');
   });
 });

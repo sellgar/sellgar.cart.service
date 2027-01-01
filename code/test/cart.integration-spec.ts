@@ -6,7 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { ConflictException, Logger } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { RmqContext } from '@nestjs/microservices';
 import { DataSource } from 'typeorm';
 import { OutboxRepository } from '@sellgar/outbox';
@@ -52,7 +52,6 @@ describe('Cart PostgreSQL invariants', () => {
   let config: ConfigService;
   let recovery: ProjectionRecoveryService;
   let fixture: ReturnType<typeof data>;
-  const stock = { assertStock: jest.fn(async () => {}) };
   const scope = () => ({ ownerUuid: fixture.ownerUuid, shopUuid: fixture.shopUuid });
   const add = (quantity = 1, recordUuid = fixture.recordUuid, ownerUuid = fixture.ownerUuid) =>
     carts.add({ ...scope(), ownerUuid, recordUuid, quantity, idempotencyKey: randomUUID() });
@@ -188,23 +187,13 @@ describe('Cart PostgreSQL invariants', () => {
       projections,
       config,
     );
-    carts = new CartService(
-      db,
-      commands,
-      repository,
-      query,
-      events,
-      stock as unknown as SourceGateway,
-      config,
-      recovery,
-    );
+    carts = new CartService(db, commands, repository, query, events, config);
     checkouts = new CartCheckoutService(
       commands,
       repository,
       query,
       events,
       config,
-      recovery,
       new CheckoutStateMachine(),
     );
     checkoutQueries = new CartCheckoutQueryService(db, repository, query, new CartSelectionFactory());
@@ -222,7 +211,6 @@ describe('Cart PostgreSQL invariants', () => {
   beforeEach(async () => {
     fixture = data();
     await customer(fixture.ownerUuid);
-    stock.assertStock.mockReset().mockResolvedValue(undefined);
     await projections.synchronize('shop', fixture.shop);
     await projections.synchronize('product', fixture.product);
     await projections.synchronize('store_product', fixture.store);
@@ -371,9 +359,6 @@ describe('Cart PostgreSQL invariants', () => {
     const administrative = await admin.getByUuid(result.uuid);
     expect(administrative.items[0].imageUuid).toBe(fixture.imageUuid);
     expect(administrative.items[0].image).toEqual(result.items[0].image);
-    expect(stock.assertStock).toHaveBeenCalledTimes(1);
-    await view();
-    expect(stock.assertStock).toHaveBeenCalledTimes(1);
   });
 
   it('deduplicates concurrent add commands and rejects changing their owner or contents', async () => {
@@ -384,15 +369,14 @@ describe('Cart PostgreSQL invariants', () => {
     await expect(carts.add({ ...command, ownerUuid: randomUUID() })).rejects.toThrow('another request');
   });
 
-  it('serializes different increments and caps authoritative stock with atomic rollback', async () => {
+  it('serializes different increments and caps projected stock with atomic rollback', async () => {
     await Promise.all([add(2), add(3)]);
     expect((await view()).items[0].quantity).toBe(5);
-    await expect(add(4)).rejects.toThrow();
-    expect((await view()).items[0].quantity).toBe(5);
-    const before = (await view()).version;
-    stock.assertStock.mockRejectedValueOnce(new Error('Store unavailable'));
-    await expect(add()).rejects.toThrow('Store unavailable');
-    expect((await view()).version).toBe(before);
+    const before = await view();
+    const eventsBefore = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    await expect(add(4)).rejects.toThrow('Выбранное количество недоступно');
+    expect(await view()).toEqual(before);
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(eventsBefore);
   });
 
   it('rejects a foreign-shop record without modifying the cart', async () => {
@@ -402,6 +386,16 @@ describe('Cart PostgreSQL invariants', () => {
     await projections.synchronize('store_product', second.store);
     await expect(add(1, second.recordUuid)).rejects.toThrow();
     expect((await view()).items).toEqual([]);
+  });
+
+  it('rejects missing records and incomplete inventory without requesting owners', async () => {
+    const before = await view();
+    const eventsBefore = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    await expect(add(1, randomUUID())).rejects.toThrow('Данные уточняются');
+    await db.query('DELETE FROM record_inventory_snapshot WHERE record_uuid=$1', [fixture.recordUuid]);
+    await expect(add()).rejects.toThrow('Данные уточняются');
+    expect(await view()).toEqual(before);
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(eventsBefore);
   });
 
   it('checks item versions, preserves unrelated versions and prevents delete/readd ABA', async () => {
@@ -457,18 +451,20 @@ describe('Cart PostgreSQL invariants', () => {
     expect((await view()).items).toEqual([]);
   });
 
-  it('rejects a stale-page add and retains an unavailable row before the catalog event arrives', async () => {
+  it('trusts the local catalog projection until its event arrives and then blocks the archived product', async () => {
     await add(2);
-    const before = await view();
     fixture.product.version = 2;
     fixture.product.status = 'archived';
-    // The owner changed, but its event has deliberately not been applied to Cart.
-    expect((await view()).items[0].canCheckout).toBe(true);
+    // An unapplied owner change does not replace Cart's last committed projection.
+    await add();
+    expect((await view()).items[0]).toMatchObject({ quantity: 3, canCheckout: true });
+    await projections.apply(event('product', fixture.product));
+    const before = await view();
     await expect(add()).rejects.toThrow('Товар больше не продается');
     const after = await view();
     expect(after.version).toBe(before.version);
     expect(after.items[0]).toMatchObject({
-      quantity: 2,
+      quantity: 3,
       message: 'Товар больше не продается',
       canCheckout: false,
       canRemove: true,
@@ -485,32 +481,35 @@ describe('Cart PostgreSQL invariants', () => {
   it('rejects a new archived variant without inserting a cart item', async () => {
     fixture.product.version = 2;
     fixture.product.variants[0].status = 'archived';
+    await projections.apply(event('product', fixture.product));
     await expect(add()).rejects.toThrow('Товар больше не продается');
     expect((await view()).items).toEqual([]);
   });
 
-  it('refreshes a sale archived between recovery and the final Store check', async () => {
+  it('rejects a locally archived sale without changing quantity or command events', async () => {
     await add(2);
-    stock.assertStock.mockImplementationOnce(async () => {
-      fixture.store.version = 2;
-      fixture.store.status = 'archived';
-      throw new ConflictException('Store no longer confirms this sellable record');
-    });
-    await expect(add()).rejects.toThrow('sellable record');
-    const result = await view();
-    expect(result.items[0]).toMatchObject({
+    fixture.store.version = 2;
+    fixture.store.status = 'archived';
+    await projections.apply(event('store_product', fixture.store));
+    const before = await view();
+    const eventsBefore = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    await expect(add()).rejects.toThrow('Товар больше не продается');
+    expect(await view()).toEqual(before);
+    expect(before.items[0]).toMatchObject({
       quantity: 2,
       message: 'Товар больше не продается',
       canCheckout: false,
     });
-    expect(result.itemsTotal).toBe('0.00');
+    expect(before.itemsTotal).toBe('0.00');
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(eventsBefore);
   });
 
-  it('checks authoritative archive before checkout and keeps rows unlocked on rejection', async () => {
+  it('checks projected archive before checkout and keeps rows unlocked on rejection', async () => {
     await add(2);
     const item = (await view()).items[0];
     fixture.product.version = 2;
     fixture.product.variants[0].status = 'archived';
+    await projections.apply(event('product', fixture.product));
     await expect(
       checkouts.prepare({
         ...scope(),
@@ -691,7 +690,30 @@ describe('Cart PostgreSQL invariants', () => {
     const changed = { ...fixture.product, version: 3, name: 'Версия 3' };
     const incoming = event('product', changed);
     expect(await projections.apply(incoming)).toBe('parked');
-    expect((await view()).items[0].reasons).toContain('sync_pending');
+    const cart = await view();
+    expect(cart.items[0].reasons).toContain('sync_pending');
+    const eventsBefore = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    await expect(add()).rejects.toThrow('Данные уточняются');
+    await expect(
+      carts.setQuantity({
+        ...scope(),
+        recordUuid: fixture.recordUuid,
+        quantity: 2,
+        expectedItemVersion: cart.items[0].version,
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toThrow('Данные уточняются');
+    await expect(
+      checkouts.prepare({
+        ...scope(),
+        cartUuid: cart.uuid,
+        checkoutUuid: randomUUID(),
+        idempotencyKey: randomUUID(),
+        items: [{ recordUuid: fixture.recordUuid, quantity: 1, expectedItemVersion: cart.items[0].version }],
+      }),
+    ).rejects.toThrow('Данные уточняются');
+    expect(await view()).toEqual(cart);
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(eventsBefore);
     await projections.synchronize('product', changed);
     expect((await view()).items[0].productName).toBe('Версия 3');
     expect((await view()).items[0].reasons).not.toContain('sync_pending');
@@ -1099,7 +1121,6 @@ describe('Cart PostgreSQL invariants', () => {
     const before = await db.query(
       'SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events',
     );
-    stock.assertStock.mockClear();
     const query = (input: Partial<GetAllCartsDto>) => Object.assign(new GetAllCartsDto(), input);
     const page = await admin.getAll(query({ ownerUuid: fixture.ownerUuid, limit: 1 }));
     const second = await admin.getAll(
@@ -1142,7 +1163,6 @@ describe('Cart PostgreSQL invariants', () => {
         'SELECT (SELECT count(*)::int FROM carts) carts,(SELECT count(*)::int FROM outbox_event) events',
       ),
     ).toEqual(before);
-    expect(stock.assertStock).not.toHaveBeenCalled();
   });
 
   it('binds admin mutations to the existing cart and retains stock/version/checkout guarantees', async () => {

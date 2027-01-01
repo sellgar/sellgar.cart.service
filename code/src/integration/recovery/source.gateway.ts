@@ -1,4 +1,4 @@
-import { BadGatewayException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { BadGatewayException, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ClientProxy } from '@nestjs/microservices';
 import { firstValueFrom, timeout } from 'rxjs';
@@ -33,37 +33,6 @@ export class SourceGateway {
   }
   shopByUuid(uuid: string): Promise<any> {
     return this.request(this.shop, 'shop.getByUuid', { uuid });
-  }
-
-  async assertStock(
-    storeProductUuid: string,
-    offerUuid: string,
-    recordUuid: string,
-    shopUuid: string,
-    quantity: number,
-  ): Promise<void> {
-    const product = await this.storeProductSnapshot(storeProductUuid);
-    const offer = product.offers?.find((item: any) => item.uuid === offerUuid);
-    const record = offer?.records?.find((item: any) => item.uuid === recordUuid);
-    if (
-      product.uuid !== storeProductUuid ||
-      product.shopUuid !== shopUuid ||
-      product.status !== 'active' ||
-      product.showing !== true ||
-      offer?.status !== 'active' ||
-      offer?.showing !== true ||
-      !record
-    ) {
-      throw new ConflictException('Store no longer confirms this sellable record');
-    }
-    const inventory = record.inventory;
-    if (
-      !Number.isSafeInteger(inventory?.quantity) ||
-      !Number.isSafeInteger(inventory?.reserved) ||
-      inventory.quantity - inventory.reserved < quantity
-    ) {
-      throw new ConflictException('Store does not confirm the requested quantity');
-    }
   }
 
   private async request(client: ClientProxy, cmd: string, data: object): Promise<any> {

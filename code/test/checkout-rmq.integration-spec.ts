@@ -84,7 +84,21 @@ describe('Cart checkout RabbitMQ boundary', () => {
   let app: INestMicroservice | undefined;
   let client: ClientProxy | undefined;
 
-  const call = (cmd: string, input: object) => firstValueFrom(client!.send({ cmd }, input).pipe(timeout(5000)));
+  const unavailable = () =>
+    jest.fn(async () => {
+      throw new Error('Source unavailable');
+    });
+  const sources = {
+    storeProductSnapshot: unavailable(),
+    allStoreProducts: unavailable(),
+    allShops: unavailable(),
+    storeProductByRecord: unavailable(),
+    shopByUuid: unavailable(),
+    catalogProduct: unavailable(),
+  };
+
+  const call = (cmd: string, input: object) =>
+    firstValueFrom(client!.send({ cmd }, input).pipe(timeout(5000)));
 
   beforeAll(async () => {
     Logger.overrideLogger(['warn', 'error']);
@@ -123,12 +137,7 @@ describe('Cart checkout RabbitMQ boundary', () => {
         { provide: OutboxWriter, useValue: new OutboxWriter(CART_OUTBOX_OPTIONS) },
         {
           provide: SourceGateway,
-          useValue: {
-            assertStock: async () => {},
-            storeProductByRecord: async () => store,
-            shopByUuid: async () => shop,
-            catalogProduct: async () => product,
-          },
+          useValue: sources,
         },
         CartCommandRepository,
         CartRepository,
@@ -177,16 +186,24 @@ describe('Cart checkout RabbitMQ boundary', () => {
     }
   });
 
-  it('previews selected lines, validates input and recovers prepared/cancelled state over real RMQ', async () => {
+  it('adds, changes quantity and prepares from local projections while sources are unavailable over RMQ', async () => {
     await call('cart.item.add', { ...scope, recordUuid, quantity: 2, idempotencyKey: randomUUID() });
+    const added = await call('cart.get', scope);
+    await call('cart.item.setQuantity', {
+      ...scope,
+      recordUuid,
+      quantity: 3,
+      expectedItemVersion: added.items[0].version,
+      idempotencyKey: randomUUID(),
+    });
     const cart = await call('cart.get', scope);
     const input = {
       ...scope,
       cartUuid: cart.uuid,
-      items: [{ recordUuid, quantity: 2, expectedItemVersion: cart.items[0].version }],
+      items: [{ recordUuid, quantity: 3, expectedItemVersion: cart.items[0].version }],
     };
     const calculation = await call('cart.checkout.preview', input);
-    expect(calculation.itemsTotal).toBe('251.00');
+    expect(calculation.itemsTotal).toBe('376.50');
     expect(calculation.items[0].productName).toBe('Тарелка');
     expect(await call('cart.get', scope)).toEqual(cart);
 
@@ -212,6 +229,7 @@ describe('Cart checkout RabbitMQ boundary', () => {
     await call('cart.checkout.cancel', { ...identity, idempotencyKey: randomUUID() });
     expect((await call('cart.checkout.get', identity)).status).toBe('cancelled');
     expect((await call('cart.get', scope)).items[0].canCheckout).toBe(true);
-    expect(calculation.itemsTotal).toBe('251.00');
+    expect(calculation.itemsTotal).toBe('376.50');
+    for (const request of Object.values(sources)) expect(request).not.toHaveBeenCalled();
   });
 });

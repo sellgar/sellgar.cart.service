@@ -5,7 +5,7 @@ Cart owns carts, quantities and its participation in Order checkout. Current che
 - Store owns prices and inventory; Product owns catalog names/status and complete variant image locations; File owns storage; Shop owns shop names.
 - Keep exactly the required projection fields. No catalog history or inventory movements.
 - ownerUuid comes from verified internal session context; no owner discriminator or public user/session lookup.
-- Reads use local projections. Add/setQuantity and checkout preparation refresh the record's Store/Shop/Product projections from owners before checking availability. Recovery commits independently of a rejected command so an observed archive remains visible. Quantity commands additionally verify authoritative Store stock using the full snapshot; a sale conflict refreshes the projection before rejection. Checkout reserves belong to Order/Store.
+- Reads, add/setQuantity and checkout preparation use local projections only; no synchronous Store/Product/Shop reads or recovery inside these commands. Missing data or a known version gap blocks the command with sync_pending. Bootstrap and gap recovery run independently from commands. Checkout reserves and final stock validation belong to Order/Store.
 - Архивные/отключённые и скрытые строки сохраняются с причиной и возможностью удаления, но исключаются из itemsTotal и оформления. Не создавать отдельную систему сообщений вместо существующих причин недоступности.
 - `archived` Store/Product/Variant означает «Больше не продаётся», `disabled` Store или
   showing=false — «Временно недоступен». Эти признаки вычисляет SQL Cart. Нулевой остаток
